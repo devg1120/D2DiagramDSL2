@@ -1,0 +1,103 @@
+direction: down
+
+internet: インターネット / WAN {
+  shape: cloud
+  style.fill: "#eff6ff"
+  style.stroke: "#2563eb"
+}
+
+cloud_vpc: クラウド環境 (VPC: 10.100.0.0/16) {
+  style.fill: "#f8fafc"
+  vpn_gw: VPN Gateway
+  app_subnet: App Subnet (10.100.1.0/24) {
+    k8s: App Cluster {
+      style.multiple: true
+      style.fill: "#dbeafe"
+    }
+  }
+  vpn_gw -> app_subnet.k8s: プライベート通信
+}
+
+hq: 本社ネットワーク (HQ) {
+  style.fill: "#f8fafc"
+
+  edge: 境界セキュリティゾーン {
+    style.fill: "#fff1f2"
+    router_main: Edge Router #1\n(BGP / 203.0.113.1)
+    router_sub: Edge Router #2\n(Standby)
+    fw_ha: UTM / Firewall (HA冗長) {
+      style.multiple: true
+      style.fill: "#fee2e2"
+      style.stroke: "#dc2626"
+    }
+
+    router_main <-> router_sub: VRRP
+    router_main -> fw_ha: 10GbE
+    router_sub -> fw_ha: 10GbE (Backup) {
+      style.stroke-dash: 4
+    }
+  }
+
+  dmz: DMZ セグメント (172.16.10.0/24) {
+    style.fill: "#fefce8"
+    rev_proxy: リバースプロキシ / WAF
+    dns_mail: 公開 DNS / Mail {
+      style.multiple: true
+    }
+  }
+
+  core_sw: L3 コアスイッチ (Stack構成) {
+    style.multiple: true
+    style.fill: "#e0e7ff"
+    style.stroke: "#4338ca"
+  }
+
+  lan_corp: 社内 OA ネットワーク (VLAN 10: 192.168.10.0/24) {
+    style.fill: "#f0fdf4"
+    sw_floor1: フロア L2 SW (1F)
+    sw_floor2: フロア L2 SW (2F)
+    wifi_ap: 無線 LAN AP {
+      style.multiple: true
+    }
+    pc_group: 社員端末群 {
+      shape: person
+      style.multiple: true
+    }
+
+    sw_floor1 -> pc_group: 1GbE
+    sw_floor2 -> wifi_ap: PoE+
+  }
+
+  lan_srv: 社内サーバーセグメント (VLAN 20: 192.168.20.0/24) {
+    style.fill: "#eff6ff"
+    ad_dns: Active Directory / 内部DNS
+    nas: 社内ファイルサーバー (NAS) {
+      shape: cylinder
+      style.multiple: true
+    }
+  }
+
+  edge.fw_ha -> dmz.rev_proxy: DMZ ポート
+  edge.fw_ha -> core_sw: Trust ポート (10GbE)
+  core_sw -> lan_corp.sw_floor1: Trunk
+  core_sw -> lan_corp.sw_floor2: Trunk
+  core_sw -> lan_srv.ad_dns: 10GbE
+  core_sw -> lan_srv.nas: 10GbE
+}
+
+remote_worker: リモートワーク端末 {
+  shape: person
+  style.multiple: true
+}
+
+internet -> hq.edge.router_main: 光回線 (主系)
+internet -> hq.edge.router_sub: 光回線 (副系) {
+  style.stroke-dash: 4
+}
+hq.edge.fw_ha <-> cloud_vpc.vpn_gw: IPsec Site-to-Site VPN {
+  style.stroke: "#2563eb"
+  style.stroke-width: 2
+}
+remote_worker -> hq.edge.fw_ha: SSL-VPN 接続 {
+  style.stroke-dash: 4
+}

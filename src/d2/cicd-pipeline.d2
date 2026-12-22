@@ -1,0 +1,45 @@
+direction: down
+
+dev: 開発者 {
+  shape: person
+}
+
+git: GitHub Repository {
+  shape: package
+  style.fill: "#f1f5f9"
+}
+
+ci: CI ワークフロー (GitHub Actions) {
+  style.fill: "#eff6ff"
+  lint: Lint & 型チェック
+  test: 単体・統合テスト
+  build: Docker イメージビルド
+
+  lint -> test -> build
+}
+
+registry: Container Registry {
+  shape: cylinder
+  style.fill: "#e0e7ff"
+}
+
+deploy: デプロイ環境 {
+  style.fill: "#f8fafc"
+  stg: Staging 環境
+  approval: 本番リリース承認? {
+    shape: diamond
+    style.fill: "#fefce8"
+  }
+  prod: Production 環境 (Blue/Green) {
+    style.fill: "#dcfce7"
+    style.stroke: "#16a34a"
+  }
+
+  stg -> approval: E2E テスト完了
+  approval -> prod: Yes (承認)
+}
+
+dev -> git: git push / PR
+git -> ci.lint: Webhook トリガー
+ci.build -> registry: イメージ Push
+registry -> deploy.stg: 自動デプロイ

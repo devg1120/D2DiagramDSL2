@@ -1,0 +1,54 @@
+direction: right
+
+client: クライアントアプリ {
+  shape: person
+}
+
+gateway: API Gateway / CDN {
+  style.fill: "#eff6ff"
+  style.stroke: "#2563eb"
+}
+
+services: マイクロサービス群 {
+  style.fill: "#f8fafc"
+
+  auth: 認証サービス {
+    redis: Session Cache {
+      shape: cylinder
+      style.fill: "#fef2f2"
+    }
+    token: JWT 検証
+    token -> redis: 失効リスト確認
+  }
+
+  order: 注文サービス {
+    api: Order API
+    db: Orders DB {
+      shape: cylinder
+      style.fill: "#dbeafe"
+    }
+    api -> db: トランザクション
+  }
+
+  payment: 決済サービス {
+    worker: Payment Worker
+    stripe: 外部決済ゲートウェイ {
+      shape: cloud
+    }
+    worker -> stripe: 決済実行
+  }
+}
+
+broker: イベントバス (Kafka) {
+  shape: queue
+  style.fill: "#fefce8"
+  style.stroke: "#ca8a04"
+}
+
+client -> gateway: HTTPS / REST
+gateway -> services.auth.token: トークン検証
+gateway -> services.order.api: 注文リクエスト
+services.order.api -> broker: OrderCreated イベント発行
+broker -> services.payment.worker: 非同期購読 {
+  style.stroke-dash: 4
+}

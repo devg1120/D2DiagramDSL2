@@ -1,0 +1,57 @@
+grid-columns: 1
+
+1: 1. Basic {
+  server
+  # Declares a shape inside of another shape
+  server.process
+
+  # Can declare the container and child in same line
+  im a parent.im a child
+
+  # Since connections can also declare keys, this works too
+  apartment.Bedroom.Bathroom -> office.Spare Room.Bathroom: Portal
+}
+
+2: 2. Nested {
+  clouds: {
+    aws: {
+      load_balancer -> api
+      api -> db
+    }
+    gcloud: {
+      auth -> db
+    }
+
+    gcloud -> aws
+  }
+}
+
+3: 3. Container labels {
+  clouds: {
+    aws: AWS {
+      load_balancer -> api
+      api -> db
+    }
+    gcloud: Google Cloud {
+      auth -> db
+    }
+
+    gcloud -> aws
+  }
+
+  users -> clouds.aws.load_balancer
+  users -> clouds.gcloud.auth
+
+  ci.deploys -> clouds
+}
+
+4: 4. Reference parent {
+  christmas: {
+    presents
+  }
+  birthdays: {
+    presents
+    _.christmas.presents -> presents: regift
+    _.christmas.style.fill: "#ACE1AF"
+  }
+}

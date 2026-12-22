@@ -1,0 +1,145 @@
+import { onSettled, createEffect, latest } from "solid-js";
+import { EditorView, basicSetup } from "codemirror";
+import { EditorState } from "@codemirror/state";
+import { StreamLanguage } from "@codemirror/language";
+import { oneDark } from "@codemirror/theme-one-dark";
+import { keymap } from "@codemirror/view";
+import { indentWithTab } from "@codemirror/commands";
+
+// D2言語用の簡易シンタックスハイライト定義
+const d2StreamLanguage = StreamLanguage.define({
+  token(stream) {
+    if (stream.eatSpace()) return null;
+
+    // 1. コメント (# ...)
+    if (stream.match(/^#.*/)) {
+      return "comment";
+    }
+
+    // 2. ダブルクォート・シングルクォート文字列
+    if (stream.match(/^"(?:[^"\\]|\\.)*"/) || stream.match(/^'(?:[^'\\]|\\.)*'/)) {
+      return "string";
+    }
+
+    // 3. 矢印・接続演算子 (<->, ->, <-, --)
+    if (stream.match(/^(<->|->|<-|--)/)) {
+      return "operator";
+    }
+
+    // 4. 予約キーワード
+    if (
+      stream.match(
+        /^(direction|layout|shape|vars|d2-config|theme|style|constraint|near|width|height|icon|tooltip|link|class|classes|layers|scenarios|steps)\b/
+      )
+    ) {
+      return "keyword";
+    }
+
+    // 5. ブール値・数値
+    if (stream.match(/^(true|false|null)\b/) || stream.match(/^-?\d+(\.\d+)?/)) {
+      return "number";
+    }
+
+    // 6. 波括弧・コロン・セミコロン
+    if (stream.match(/^[{}[\]:;]/)) {
+      return "punctuation";
+    }
+
+    // 7. 識別子（ノード名・プロパティ名）
+    if (stream.match(/^[a-zA-Z0-9_-]+/)) {
+      return "variableName";
+    }
+
+    stream.next();
+    return null;
+  },
+});
+
+export function D2CodeMirrorEditor(props: {
+  value: string;
+  onChange: (nextValue: string) => void;
+}) {
+  let containerRef: HTMLDivElement | undefined;
+  let view: EditorView | undefined;
+  let isInternalUpdate = false;
+
+  // SolidJS 2.0 では onMount の代わりに onSettled を使用
+  onSettled(() => {
+    if (!containerRef) return;
+
+    const startState = EditorState.create({
+      doc: latest(() => props.value),
+      extensions: [
+        basicSetup,
+        oneDark,
+        d2StreamLanguage,
+        keymap.of([indentWithTab]),
+        EditorView.lineWrapping,
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged) {
+            isInternalUpdate = true;
+            props.onChange(update.state.doc.toString());
+            isInternalUpdate = false;
+          }
+        }),
+        EditorView.theme({
+          "&": {
+            height: "100%",
+            fontSize: "13px",
+            borderRadius: "8px",
+            overflow: "hidden",
+            border: "1px solid #334155",
+          },
+          ".cm-scroller": {
+            fontFamily: "'Fira Code', 'JetBrains Mono', monospace",
+            lineHeight: "1.55",
+          },
+        }),
+      ],
+    });
+
+    view = new EditorView({
+      state: startState,
+      parent: containerRef,
+    });
+
+    // onSettled からクリーンアップ関数を直接返して破棄処理を行う
+    return () => {
+      view?.destroy();
+      view = undefined;
+    };
+  });
+
+
+  // 外部（サンプル切り替え・ファイルドロップ・自動整形）から props.value が変わったときに同期
+  createEffect(
+    () => latest(() => props.value),
+    (nextVal) => {
+      if (!view || isInternalUpdate) return;
+      const currentDoc = view.state.doc.toString();
+      if (currentDoc !== nextVal) {
+        // 外部からの反映中は updateListener の onChange を抑制する
+        isInternalUpdate = true;
+        try {
+          view.dispatch({
+            changes: { from: 0, to: currentDoc.length, insert: nextVal },
+          });
+        } finally {
+          isInternalUpdate = false;
+        }
+      }
+    }
+  );
+
+  return (
+    <div
+      ref={containerRef}
+      style={{
+        flex: 1,
+        "min-height": "0",
+        display: "flex",
+        "flex-direction": "column",
+      }}
+    />
+  );
+}

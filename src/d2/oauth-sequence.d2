@@ -1,0 +1,23 @@
+layout: sequence
+
+user: ユーザー (Browser)
+app: Web アプリ (Client)
+idp: 認証基盤 (IdP)
+api: リソースサーバー
+
+user -> app: ログインボタン押下
+app -> user: IdP 認可画面へリダイレクト
+
+group: 認証 ＆ 同意フェーズ {
+  shape: edge-group
+  user -> idp: ID / パスワード入力
+  idp -> user: 認可コード付きリダイレクト
+}
+
+user -> app: 認可コード送信
+app -> idp: トークン交換 (Code + Client Secret)
+idp -> app: ID Token + Access Token
+
+app -> api: API リクエスト (Bearer Token)
+api -> app: 保護されたデータ返却
+app -> user: マイページ表示

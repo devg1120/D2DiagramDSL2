@@ -1,0 +1,1062 @@
+import PptxGenJS from "pptxgenjs";
+
+type ParsedBox = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  shapeType: "rect" | "roundRect" | "ellipse" | "diamond";
+  fill: string;
+  stroke: string;
+  strokeWidth: number;
+  text: string;
+  fontSize: number;
+  textColor: string;
+  bold: boolean;
+  isContainer: boolean;
+};
+
+type ParsedLabel = {
+  x: number;
+  y: number;
+  text: string;
+  fontSize: number;
+  color: string;
+  bold: boolean;
+  hasWhiteBg: boolean;
+};
+
+type ParsedArrow = {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  stroke: string;
+  strokeWidth: number;
+  dashed: boolean;
+};
+
+function getSvgProp(el: Element | null, propName: string): string | null {
+  if (!el) return null;
+  const attr = el.getAttribute(propName);
+  if (attr) return attr;
+  const style = el.getAttribute("style");
+  if (style) {
+    const match = style.match(new RegExp(`(?:^|;)\\s*${propName}\\s*:\\s*([^;]+)`, "i"));
+    if (match) return match[1].trim();
+  }
+  return null;
+}
+
+function toPptxHex(rawColor: string | null | undefined, fallback = "FFFFFF"): string {
+  if (!rawColor || rawColor === "none" || rawColor === "transparent") return fallback;
+  const c = rawColor.trim();
+  if (c.startsWith("#")) {
+    const hex = c.slice(1);
+    if (hex.length === 3) return hex.split("").map((ch) => ch + ch).join("").toUpperCase();
+    if (hex.length >= 6) return hex.slice(0, 6).toUpperCase();
+  }
+  const rgbMatch = c.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
+  if (rgbMatch) {
+    const toHex = (n: string) => Number(n).toString(16).padStart(2, "0");
+    return `${toHex(rgbMatch[1])}${toHex(rgbMatch[2])}${toHex(rgbMatch[3])}`.toUpperCase();
+  }
+  return fallback;
+}
+
+function extractRichLabel(container: Element) {
+  const textEls = Array.from(container.querySelectorAll(":scope > text"));
+  if (textEls.length === 0) return null;
+
+  const lines: string[] = [];
+  for (const t of textEls) {
+    const tspans = Array.from(t.querySelectorAll("tspan"));
+    if (tspans.length > 0) {
+      const spanText = tspans.map((s) => s.textContent ?? "").join("\n").trim();
+      if (spanText) lines.push(spanText);
+    } else {
+      const raw = t.textContent?.trim() ?? "";
+      if (raw) lines.push(raw);
+    }
+  }
+  if (lines.length === 0) return null;
+
+  const first = textEls[0];
+  const sizeRaw = getSvgProp(first, "font-size") ?? "14";
+  const weightRaw = getSvgProp(first, "font-weight") ?? "";
+  return {
+    text: lines.join("\n"),
+    fontSize: parseFloat(sizeRaw) || 14,
+    color: toPptxHex(getSvgProp(first, "fill"), "1E293B"),
+    bold: weightRaw === "bold" || Number(weightRaw) >= 600,
+    x: Number(first.getAttribute("x") ?? 0),
+    y: Number(first.getAttribute("y") ?? 0),
+  };
+}
+
+function extractPathEndpoints(d: string) {
+  const nums = d.match(/-?\d+(?:\.\d+)?/g)?.map(Number);
+  if (!nums || nums.length < 4) return null;
+  return {
+    x1: nums[0],
+    y1: nums[1],
+    x2: nums[nums.length - 2],
+    y2: nums[nums.length - 1],
+  };
+}
+
+export async function exportEditableD2ToPptx(
+  svgString: string,
+  title: string,
+  fileName: string
+): Promise<void> {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svgString, "image/svg+xml");
+  const svgEl = doc.querySelector("svg");
+  if (!svgEl) return;
+
+  const viewBox = svgEl.getAttribute("viewBox")?.split(/\s+/).map(Number);
+  const svgX = viewBox?.[0] ?? 0;
+  const svgY = viewBox?.[1] ?? 0;
+  const svgW = viewBox?.[2] || Number(svgEl.getAttribute("width")) || 800;
+  const svgH = viewBox?.[3] || Number(svgEl.getAttribute("height")) || 600;
+
+  const boxes: ParsedBox[] = [];
+  const labelBgCenters: { cx: number; cy: number }[] = [];
+  const rawTexts: {
+    x: number;
+    y: number;
+    text: string;
+    fontSize: number;
+    color: string;
+    bold: boolean;
+    inConnection: boolean;
+  }[] = [];
+  const arrows: ParsedArrow[] = [];
+
+  // 1. すべての図形（rect / ellipse / polygon）を抽出
+  const shapeEls = Array.from(svgEl.querySelectorAll("rect, ellipse, circle, polygon"));
+  for (const el of shapeEls) {
+    const parentG = el.parentElement;
+    const className = (el.getAttribute("class") ?? "") + " " + (parentG?.getAttribute("class") ?? "");
+
+    let x = 0, y = 0, w = 0, h = 0;
+    let shapeType: ParsedBox["shapeType"] = "rect";
+    const tag = el.tagName.toLowerCase();
+
+    if (tag === "rect") {
+      x = Number(el.getAttribute("x") ?? 0);
+      y = Number(el.getAttribute("y") ?? 0);
+      w = Number(el.getAttribute("width") ?? 0);
+      h = Number(el.getAttribute("height") ?? 0);
+      const rx = Number(el.getAttribute("rx") ?? 0);
+      shapeType = rx > 4 ? "roundRect" : "rect";
+    } else if (tag === "ellipse" || tag === "circle") {
+      const cx = Number(el.getAttribute("cx") ?? 0);
+      const cy = Number(el.getAttribute("cy") ?? 0);
+      const rx = Number(el.getAttribute("rx") ?? el.getAttribute("r") ?? 0);
+      const ry = Number(el.getAttribute("ry") ?? el.getAttribute("r") ?? 0);
+      x = cx - rx;
+      y = cy - ry;
+      w = rx * 2;
+      h = ry * 2;
+      shapeType = "ellipse";
+    } else if (tag === "polygon") {
+      const pts = (el.getAttribute("points") ?? "")
+        .trim()
+        .split(/\s+/)
+        .map((pair) => pair.split(",").map(Number));
+      if (pts.length >= 3) {
+        const xs = pts.map((p) => p[0]);
+        const ys = pts.map((p) => p[1]);
+        x = Math.min(...xs);
+        y = Math.min(...ys);
+        w = Math.max(...xs) - x;
+        h = Math.max(...ys) - y;
+        shapeType = pts.length === 4 ? "diamond" : "rect";
+      }
+    }
+
+    if (w >= svgW * 0.98 && h >= svgH * 0.98) continue;
+
+    // エッジラベル用の小さな白背景rectは中心座標を記録して箱から除外
+    if (w < 65 || h < 26 || className.includes("label") || el.closest(".connection")) {
+      if (w >= 8 && h >= 8) {
+        labelBgCenters.push({ cx: x + w / 2, cy: y + h / 2 });
+      }
+      continue;
+    }
+
+    const isDuplicate = boxes.some(
+      (b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2 && Math.abs(b.w - w) < 2 && Math.abs(b.h - h) < 2
+    );
+    if (isDuplicate) continue;
+
+    boxes.push({
+      x,
+      y,
+      w,
+      h,
+      shapeType,
+      fill: toPptxHex(getSvgProp(el, "fill"), "FFFFFF"),
+      stroke: toPptxHex(getSvgProp(el, "stroke"), "64748B"),
+      strokeWidth: Number(getSvgProp(el, "stroke-width") ?? 1.5),
+      text: "",
+      fontSize: 8,
+      textColor: "1E293B",
+      bold: false,
+      isContainer: false,
+    });
+  }
+
+  // 他の箱を内包する外枠コンテナを特定
+  for (const outer of boxes) {
+    outer.isContainer = boxes.some(
+      (inner) =>
+        inner !== outer &&
+        inner.x >= outer.x - 2 &&
+        inner.y >= outer.y - 2 &&
+        inner.x + inner.w <= outer.x + outer.w + 2 &&
+        inner.y + inner.h <= outer.y + outer.h + 2
+    );
+  }
+
+  // 2. すべての <text> を収集
+  const textEls = Array.from(svgEl.querySelectorAll("text"));
+  for (const t of textEls) {
+    const tspans = Array.from(t.querySelectorAll("tspan"));
+    const content =
+      tspans.length > 0
+        ? tspans.map((s) => s.textContent ?? "").join("\n").trim()
+        : t.textContent?.trim() ?? "";
+    if (!content) continue;
+
+    const sizeRaw = getSvgProp(t, "font-size") ?? "13";
+    const weightRaw = getSvgProp(t, "font-weight") ?? "";
+    const inConnection = Boolean(t.closest(".connection"));
+
+    rawTexts.push({
+      x: Number(t.getAttribute("x") ?? 0),
+      y: Number(t.getAttribute("y") ?? 0),
+      text: content,
+      fontSize: parseFloat(sizeRaw) || 13,
+      color: toPptxHex(getSvgProp(t, "fill"), "1E293B"),
+      bold: weightRaw === "bold" || Number(weightRaw) >= 600,
+      inConnection,
+    });
+  }
+
+  // 3. 座標判定：末端ノード（!isContainer）の内部テキストだけを箱に統合する
+  const floatingLabels: ParsedLabel[] = [];
+  rawTexts.sort((a, b) => (Math.abs(a.y - b.y) < 4 ? a.x - b.x : a.y - b.y));
+
+  // コンテナ以外の「末端ノード箱」だけをターゲットにする
+  const leafBoxes = boxes.filter((b) => !b.isContainer);
+
+  for (const rt of rawTexts) {
+    // 近くにエッジラベル用白背景rectがあるかチェック
+    const isNearLabelBg = labelBgCenters.some(
+      (bg) => Math.hypot(bg.cx - rt.x, bg.cy - rt.y) < 28
+    );
+
+    if (rt.inConnection || isNearLabelBg) {
+      floatingLabels.push({
+        x: rt.x,
+        y: rt.y,
+        text: rt.text.replace(/\n+/g, " "),
+        fontSize: Math.max(7, Math.round(rt.fontSize * 0.65)),
+        color: rt.color,
+        bold: rt.bold,
+        hasWhiteBg: true,
+      });
+      continue;
+    }
+
+    // 末端ノード（leafBoxes）の内側にあるテキストだけを箱の内部テキストとして統合
+    const targetBox = leafBoxes.find(
+      (b) => rt.x >= b.x - 2 && rt.x <= b.x + b.w + 2 && rt.y >= b.y - 2 && rt.y <= b.y + b.h + 2
+    );
+
+    if (targetBox) {
+      if (!targetBox.text) {
+        targetBox.text = rt.text;
+        targetBox.fontSize = Math.max(6.5, Math.round(rt.fontSize * 0.52 * 10) / 10);
+        targetBox.textColor = rt.color;
+        targetBox.bold = rt.bold;
+      } else {
+        targetBox.text += `\n${rt.text}`;
+      }
+    } else {
+      // コンテナ見出し（bank / Finance / Equities 等）は枠の上に独立ラベルとして残す
+      floatingLabels.push({
+        x: rt.x,
+        y: rt.y,
+        text: rt.text.replace(/\n+/g, " "),
+        fontSize: Math.max(8, Math.round(rt.fontSize * 0.68)),
+        color: rt.color,
+        bold: rt.bold,
+        hasWhiteBg: false,
+      });
+    }
+  }
+
+  // 4. 矢印パス（fill="none"）の抽出
+  const allPaths = Array.from(svgEl.querySelectorAll("path"));
+  for (const pathEl of allPaths) {
+    const fill = getSvgProp(pathEl, "fill");
+    const stroke = getSvgProp(pathEl, "stroke");
+    if ((fill && fill !== "none" && fill !== "transparent") || !stroke || stroke === "none") continue;
+
+    const d = pathEl.getAttribute("d") ?? "";
+    const pts = extractPathEndpoints(d);
+    if (!pts || Math.hypot(pts.x2 - pts.x1, pts.y2 - pts.y1) < 12) continue;
+
+    arrows.push({
+      ...pts,
+      stroke: toPptxHex(stroke, "64748B"),
+      strokeWidth: Number(getSvgProp(pathEl, "stroke-width") ?? 1.5),
+      dashed: Boolean(getSvgProp(pathEl, "stroke-dasharray")),
+    });
+  }
+
+  // 5. PowerPoint スライド生成
+  const pptx = new PptxGenJS();
+  pptx.layout = "LAYOUT_WIDE";
+  const slide = pptx.addSlide();
+
+  slide.addText(title, {
+    x: 0.4,
+    y: 0.2,
+    w: 12.5,
+    h: 0.4,
+    fontSize: 14,
+    bold: true,
+    color: "475569",
+  });
+
+  const areaX = 0.5;
+  const areaY = 0.75;
+  const areaW = 12.3;
+  const areaH = 6.4;
+
+  const scale = Math.min(areaW / svgW, areaH / svgH);
+  const offsetX = areaX + (areaW - svgW * scale) / 2;
+  const offsetY = areaY + (areaH - svgH * scale) / 2;
+
+  const toSlideX = (val: number) => offsetX + (val - svgX) * scale;
+  const toSlideY = (val: number) => offsetY + (val - svgY) * scale;
+
+  boxes.sort((a, b) => b.w * b.h - a.w * a.h);
+
+  for (const b of boxes) {
+    const shapeMap: Record<ParsedBox["shapeType"], PptxGenJS.ShapeType> = {
+      rect: pptx.ShapeType.rect,
+      roundRect: pptx.ShapeType.roundRect,
+      ellipse: pptx.ShapeType.ellipse,
+      diamond: pptx.ShapeType.diamond,
+    };
+
+    slide.addText(b.text, {
+      shape: shapeMap[b.shapeType],
+      x: toSlideX(b.x),
+      y: toSlideY(b.y),
+      w: b.w * scale,
+      h: b.h * scale,
+      fill: { color: b.fill },
+      line: { color: b.stroke, width: Math.max(1, b.strokeWidth) },
+      fontSize: b.fontSize,
+      bold: b.bold,
+      color: b.textColor,
+      align: "center",
+      valign: "middle",
+      margin: 0,
+    });
+  }
+
+  for (const a of arrows) {
+    const x1 = toSlideX(a.x1);
+    const y1 = toSlideY(a.y1);
+    const x2 = toSlideX(a.x2);
+    const y2 = toSlideY(a.y2);
+
+    slide.addShape(pptx.ShapeType.line, {
+      x: Math.min(x1, x2),
+      y: Math.min(y1, y2),
+      w: Math.max(0.01, Math.abs(x2 - x1)),
+      h: Math.max(0.01, Math.abs(y2 - y1)),
+      flipH: x2 < x1,
+      flipV: y2 < y1,
+      line: {
+        color: a.stroke,
+        width: Math.max(1, a.strokeWidth),
+        dashType: a.dashed ? "dash" : "solid",
+        endArrowType: "triangle",
+      },
+    });
+  }
+
+  for (const lbl of floatingLabels) {
+    const estW = lbl.hasWhiteBg
+      ? Math.max(0.5, lbl.text.length * 0.08 + 0.14)
+      : Math.max(1.2, lbl.text.length * 0.11);
+    const estH = lbl.hasWhiteBg ? 0.2 : 0.26;
+
+    slide.addText(lbl.text, {
+      x: toSlideX(lbl.x) - estW / 2,
+      y: toSlideY(lbl.y) - estH / 2 - (lbl.hasWhiteBg ? 0 : 0.06),
+      w: estW,
+      h: estH,
+      fontSize: lbl.fontSize,
+      bold: lbl.bold,
+      color: lbl.color,
+      fill: lbl.hasWhiteBg ? { color: "FFFFFF" } : undefined,
+      align: "center",
+      valign: "middle",
+      margin: 0,
+    });
+  }
+
+  await pptx.writeFile({ fileName });
+}
+
+export async function exportEditableD2ToPptx_old(
+  svgString: string,
+  title: string,
+  fileName: string
+): Promise<void> {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svgString, "image/svg+xml");
+  const svgEl = doc.querySelector("svg");
+  if (!svgEl) return;
+
+  const viewBox = svgEl.getAttribute("viewBox")?.split(/\s+/).map(Number);
+  const svgX = viewBox?.[0] ?? 0;
+  const svgY = viewBox?.[1] ?? 0;
+  const svgW = viewBox?.[2] || Number(svgEl.getAttribute("width")) || 800;
+  const svgH = viewBox?.[3] || Number(svgEl.getAttribute("height")) || 600;
+
+  const boxes: ParsedBox[] = [];
+  const rawTexts: {
+    x: number;
+    y: number;
+    text: string;
+    fontSize: number;
+    color: string;
+    bold: boolean;
+    inConnection: boolean;
+  }[] = [];
+  const arrows: ParsedArrow[] = [];
+
+  // 1. まずすべての図形（rect / ellipse / polygon）を抽出
+  const shapeEls = Array.from(svgEl.querySelectorAll("rect, ellipse, circle, polygon"));
+  for (const el of shapeEls) {
+    const parentG = el.parentElement;
+    const className = (el.getAttribute("class") ?? "") + " " + (parentG?.getAttribute("class") ?? "");
+
+    let x = 0, y = 0, w = 0, h = 0;
+    let shapeType: ParsedBox["shapeType"] = "rect";
+    const tag = el.tagName.toLowerCase();
+
+    if (tag === "rect") {
+      x = Number(el.getAttribute("x") ?? 0);
+      y = Number(el.getAttribute("y") ?? 0);
+      w = Number(el.getAttribute("width") ?? 0);
+      h = Number(el.getAttribute("height") ?? 0);
+      const rx = Number(el.getAttribute("rx") ?? 0);
+      shapeType = rx > 4 ? "roundRect" : "rect";
+    } else if (tag === "ellipse" || tag === "circle") {
+      const cx = Number(el.getAttribute("cx") ?? 0);
+      const cy = Number(el.getAttribute("cy") ?? 0);
+      const rx = Number(el.getAttribute("rx") ?? el.getAttribute("r") ?? 0);
+      const ry = Number(el.getAttribute("ry") ?? el.getAttribute("r") ?? 0);
+      x = cx - rx;
+      y = cy - ry;
+      w = rx * 2;
+      h = ry * 2;
+      shapeType = "ellipse";
+    } else if (tag === "polygon") {
+      const pts = (el.getAttribute("points") ?? "")
+        .trim()
+        .split(/\s+/)
+        .map((pair) => pair.split(",").map(Number));
+      if (pts.length >= 3) {
+        const xs = pts.map((p) => p[0]);
+        const ys = pts.map((p) => p[1]);
+        x = Math.min(...xs);
+        y = Math.min(...ys);
+        w = Math.max(...xs) - x;
+        h = Math.max(...ys) - y;
+        shapeType = pts.length === 4 ? "diamond" : "rect";
+      }
+    }
+
+    // キャンバス全体背景や、エッジラベル用の小さな白枠（幅65未満 or 高さ26未満）は除外
+    if (w >= svgW * 0.98 && h >= svgH * 0.98) continue;
+    if (w < 65 || h < 26 || className.includes("label") || el.closest(".connection")) continue;
+
+    // 同じ座標・サイズの重複rect（二重枠線や影用rectなど）をスキップ
+    const isDuplicate = boxes.some(
+      (b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2 && Math.abs(b.w - w) < 2 && Math.abs(b.h - h) < 2
+    );
+    if (isDuplicate) continue;
+
+    boxes.push({
+      x,
+      y,
+      w,
+      h,
+      shapeType,
+      fill: toPptxHex(getSvgProp(el, "fill"), "FFFFFF"),
+      stroke: toPptxHex(getSvgProp(el, "stroke"), "64748B"),
+      strokeWidth: Number(getSvgProp(el, "stroke-width") ?? 1.5),
+      text: "",
+      fontSize: 9,
+      textColor: "1E293B",
+      bold: false,
+      isContainer: false,
+    });
+  }
+
+  // 他の箱を内包している大きな箱をコンテナとしてマーク
+  for (const outer of boxes) {
+    const containsAnother = boxes.some(
+      (inner) =>
+        inner !== outer &&
+        inner.x >= outer.x - 2 &&
+        inner.y >= outer.y - 2 &&
+        inner.x + inner.w <= outer.x + outer.w + 2 &&
+        inner.y + inner.h <= outer.y + outer.h + 2
+    );
+    outer.isContainer = containsAnother;
+  }
+
+  // 2. すべての <text> 要素を座標付きで収集
+  const textEls = Array.from(svgEl.querySelectorAll("text"));
+  for (const t of textEls) {
+    const tspans = Array.from(t.querySelectorAll("tspan"));
+    const content =
+      tspans.length > 0
+        ? tspans.map((s) => s.textContent ?? "").join("\n").trim()
+        : t.textContent?.trim() ?? "";
+    if (!content) continue;
+
+    const sizeRaw = getSvgProp(t, "font-size") ?? "13";
+    const weightRaw = getSvgProp(t, "font-weight") ?? "";
+    const inConnection = Boolean(t.closest(".connection"));
+
+    rawTexts.push({
+      x: Number(t.getAttribute("x") ?? 0),
+      y: Number(t.getAttribute("y") ?? 0),
+      text: content,
+      fontSize: parseFloat(sizeRaw) || 13,
+      color: toPptxHex(getSvgProp(t, "fill"), "1E293B"),
+      bold: weightRaw === "bold" || Number(weightRaw) >= 600,
+      inConnection,
+    });
+  }
+
+  // 3. 座標包含判定：各テキストを「その座標を含む最小面積の箱」の内部テキストに統合する
+  const floatingLabels: ParsedLabel[] = [];
+  // Y座標順（上から下）、同じ行ならX座標順（左から右）に並べてから割り当て
+  rawTexts.sort((a, b) => (Math.abs(a.y - b.y) < 4 ? a.x - b.x : a.y - b.y));
+
+  for (const rt of rawTexts) {
+    if (rt.inConnection) {
+      floatingLabels.push({
+        x: rt.x,
+        y: rt.y,
+        text: rt.text.replace(/\n+/g, " "),
+        fontSize: Math.max(7, Math.round(rt.fontSize * 0.68)),
+        color: rt.color,
+        bold: rt.bold,
+        hasWhiteBg: true,
+      });
+      continue;
+    }
+
+    // テキストの座標 (rt.x, rt.y) を内包する箱をすべて探す
+    const enclosingBoxes = boxes.filter(
+      (b) => rt.x >= b.x - 4 && rt.x <= b.x + b.w + 4 && rt.y >= b.y - 4 && rt.y <= b.y + b.h + 4
+    );
+
+    if (enclosingBoxes.length > 0) {
+      // 最も面積が小さい（＝一番内側の）箱に所属させる
+      enclosingBoxes.sort((a, b) => a.w * a.h - b.w * b.h);
+      const targetBox = enclosingBoxes[0];
+
+      if (!targetBox.text) {
+        targetBox.text = rt.text;
+        targetBox.fontSize = Math.max(7, Math.round(rt.fontSize * 0.6));
+        targetBox.textColor = rt.color;
+        targetBox.bold = rt.bold || targetBox.isContainer;
+      } else {
+        targetBox.text += `\n${rt.text}`;
+      }
+    } else {
+      // どの箱の外側にあるテキスト（図全体タイトルやエッジラベル）
+      floatingLabels.push({
+        x: rt.x,
+        y: rt.y,
+        text: rt.text.replace(/\n+/g, " "),
+        fontSize: Math.max(8, Math.round(rt.fontSize * 0.72)),
+        color: rt.color,
+        bold: rt.bold,
+        hasWhiteBg: rt.fontSize <= 14,
+      });
+    }
+  }
+
+  // 4. 矢印パス（fill="none"）の抽出
+  const allPaths = Array.from(svgEl.querySelectorAll("path"));
+  for (const pathEl of allPaths) {
+    const fill = getSvgProp(pathEl, "fill");
+    const stroke = getSvgProp(pathEl, "stroke");
+    if ((fill && fill !== "none" && fill !== "transparent") || !stroke || stroke === "none") continue;
+
+    const d = pathEl.getAttribute("d") ?? "";
+    const pts = extractPathEndpoints(d);
+    if (!pts || Math.hypot(pts.x2 - pts.x1, pts.y2 - pts.y1) < 12) continue;
+
+    arrows.push({
+      ...pts,
+      stroke: toPptxHex(stroke, "64748B"),
+      strokeWidth: Number(getSvgProp(pathEl, "stroke-width") ?? 1.5),
+      dashed: Boolean(getSvgProp(pathEl, "stroke-dasharray")),
+    });
+  }
+
+  // 5. PowerPoint スライド生成
+  const pptx = new PptxGenJS();
+  pptx.layout = "LAYOUT_WIDE";
+  const slide = pptx.addSlide();
+
+  slide.addText(title, {
+    x: 0.4,
+    y: 0.2,
+    w: 12.5,
+    h: 0.4,
+    fontSize: 14,
+    bold: true,
+    color: "475569",
+  });
+
+  const areaX = 0.5;
+  const areaY = 0.75;
+  const areaW = 12.3;
+  const areaH = 6.4;
+
+  const scale = Math.min(areaW / svgW, areaH / svgH);
+  const offsetX = areaX + (areaW - svgW * scale) / 2;
+  const offsetY = areaY + (areaH - svgH * scale) / 2;
+
+  const toSlideX = (val: number) => offsetX + (val - svgX) * scale;
+  const toSlideY = (val: number) => offsetY + (val - svgY) * scale;
+
+  boxes.sort((a, b) => b.w * b.h - a.w * a.h);
+
+  for (const b of boxes) {
+    const shapeMap: Record<ParsedBox["shapeType"], PptxGenJS.ShapeType> = {
+      rect: pptx.ShapeType.rect,
+      roundRect: pptx.ShapeType.roundRect,
+      ellipse: pptx.ShapeType.ellipse,
+      diamond: pptx.ShapeType.diamond,
+    };
+
+    slide.addText(b.text, {
+      shape: shapeMap[b.shapeType],
+      x: toSlideX(b.x),
+      y: toSlideY(b.y),
+      w: b.w * scale,
+      h: b.h * scale,
+      fill: { color: b.fill },
+      line: { color: b.stroke, width: Math.max(1, b.strokeWidth) },
+      fontSize: b.fontSize,
+      bold: b.bold,
+      color: b.textColor,
+      align: "center",
+      valign: b.isContainer ? "top" : "middle",
+      margin: b.isContainer ? [4, 4, 2, 4] : 0,
+    });
+  }
+
+  for (const a of arrows) {
+    const x1 = toSlideX(a.x1);
+    const y1 = toSlideY(a.y1);
+    const x2 = toSlideX(a.x2);
+    const y2 = toSlideY(a.y2);
+
+    slide.addShape(pptx.ShapeType.line, {
+      x: Math.min(x1, x2),
+      y: Math.min(y1, y2),
+      w: Math.max(0.01, Math.abs(x2 - x1)),
+      h: Math.max(0.01, Math.abs(y2 - y1)),
+      flipH: x2 < x1,
+      flipV: y2 < y1,
+      line: {
+        color: a.stroke,
+        width: Math.max(1, a.strokeWidth),
+        dashType: a.dashed ? "dash" : "solid",
+        endArrowType: "triangle",
+      },
+    });
+  }
+
+  for (const lbl of floatingLabels) {
+    const estW = lbl.hasWhiteBg
+      ? Math.max(0.55, lbl.text.length * 0.085 + 0.16)
+      : Math.max(1.4, lbl.text.length * 0.12);
+    const estH = lbl.hasWhiteBg ? 0.22 : 0.3;
+
+    slide.addText(lbl.text, {
+      x: toSlideX(lbl.x) - estW / 2,
+      y: toSlideY(lbl.y) - estH / 2,
+      w: estW,
+      h: estH,
+      fontSize: lbl.fontSize,
+      bold: lbl.bold,
+      color: lbl.color,
+      fill: lbl.hasWhiteBg ? { color: "FFFFFF" } : undefined,
+      align: "center",
+      valign: "middle",
+      margin: 0,
+    });
+  }
+
+  await pptx.writeFile({ fileName });
+}
+
+export async function exportEditableD2ToPptx_(
+  svgString: string,
+  title: string,
+  fileName: string
+): Promise<void> {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svgString, "image/svg+xml");
+  const svgEl = doc.querySelector("svg");
+  if (!svgEl) return;
+
+  const viewBox = svgEl.getAttribute("viewBox")?.split(/\s+/).map(Number);
+  const svgX = viewBox?.[0] ?? 0;
+  const svgY = viewBox?.[1] ?? 0;
+  const svgW = viewBox?.[2] || Number(svgEl.getAttribute("width")) || 800;
+  const svgH = viewBox?.[3] || Number(svgEl.getAttribute("height")) || 600;
+
+  const boxes: ParsedBox[] = [];
+  const labels: ParsedLabel[] = [];
+  const arrows: ParsedArrow[] = [];
+
+  // 1. すべてのグループ要素を走査して「ノード箱」と「エッジラベル」を分離
+  const groups = Array.from(svgEl.querySelectorAll("g"));
+  const consumedTextEls = new Set<Element>(); // 図形に吸収済みの<text>を記録して重複防止
+
+  for (const g of groups) {
+    const className = g.getAttribute("class") ?? "";
+    const rect = g.querySelector(":scope > rect");
+    const ellipse = g.querySelector(":scope > ellipse, :scope > circle");
+    const polygon = g.querySelector(":scope > polygon");
+    const richLabel = extractRichLabel(g);
+
+    if (rect || ellipse || polygon) {
+      let x = 0, y = 0, w = 0, h = 0;
+      let shapeType: ParsedBox["shapeType"] = "rect";
+      const targetEl: Element = (rect || ellipse || polygon)!;
+
+      if (rect) {
+        x = Number(rect.getAttribute("x") ?? 0);
+        y = Number(rect.getAttribute("y") ?? 0);
+        w = Number(rect.getAttribute("width") ?? 0);
+        h = Number(rect.getAttribute("height") ?? 0);
+        const rx = Number(rect.getAttribute("rx") ?? 0);
+        shapeType = rx > 4 ? "roundRect" : "rect";
+      } else if (ellipse) {
+        const cx = Number(ellipse.getAttribute("cx") ?? 0);
+        const cy = Number(ellipse.getAttribute("cy") ?? 0);
+        const rx = Number(ellipse.getAttribute("rx") ?? ellipse.getAttribute("r") ?? 0);
+        const ry = Number(ellipse.getAttribute("ry") ?? ellipse.getAttribute("r") ?? 0);
+        x = cx - rx;
+        y = cy - ry;
+        w = rx * 2;
+        h = ry * 2;
+        shapeType = "ellipse";
+      } else if (polygon) {
+        const pts = (polygon.getAttribute("points") ?? "")
+          .trim()
+          .split(/\s+/)
+          .map((pair) => pair.split(",").map(Number));
+        if (pts.length >= 3) {
+          const xs = pts.map((p) => p[0]);
+          const ys = pts.map((p) => p[1]);
+          x = Math.min(...xs);
+          y = Math.min(...ys);
+          w = Math.max(...xs) - x;
+          h = Math.max(...ys) - y;
+          shapeType = pts.length === 4 ? "diamond" : "rect";
+        }
+      }
+
+      // キャンバス全体の外周背景を除外
+      if (w >= svgW * 0.98 && h >= svgH * 0.98) continue;
+
+      // 小さな白枠（エッジラベルの背景ボックス等）は「箱」にせず横書きラベルとして扱う
+      const isTinyLabelBg =
+        w < 65 || h < 26 || className.includes("label") || Boolean(g.closest(".connection"));
+
+      if (isTinyLabelBg) {
+        if (richLabel && richLabel.text) {
+          g.querySelectorAll(":scope > text").forEach((t) => consumedTextEls.add(t));
+          labels.push({
+            x: x + w / 2,
+            y: y + h / 2,
+            text: richLabel.text.replace(/\n+/g, " "),
+            fontSize: Math.max(8, Math.round(richLabel.fontSize * 0.72)),
+            color: richLabel.color,
+            bold: richLabel.bold,
+            hasWhiteBg: true,
+          });
+        }
+        continue;
+      }
+
+      // 子要素に別の図形（幅65以上の箱など）を持つ場合は外枠コンテナと判定
+      const childRects = Array.from(g.querySelectorAll("g rect, g ellipse, g polygon")).filter(
+        (el) => Number(el.getAttribute("width") ?? 0) >= 65
+      );
+      const hasChildShapes = childRects.length > 0;
+
+      // 末端ノード（sql-table等を含む）なら配下の全<text>を図形内に統合する
+      let boxText = richLabel?.text ?? "";
+      let boxFontSize = richLabel ? Math.max(7, Math.round(richLabel.fontSize * 0.65)) : 9;
+      let boxTextColor = richLabel?.color ?? "1E293B";
+
+      if (!hasChildShapes) {
+        const allNestedTexts = Array.from(g.querySelectorAll("text"));
+        if (allNestedTexts.length > 0) {
+          const lines: string[] = [];
+          for (const t of allNestedTexts) {
+            consumedTextEls.add(t); // 独立ラベルとして重複出力されるのを防ぐ
+            const raw = t.textContent?.trim() ?? "";
+            if (raw) lines.push(raw);
+          }
+          // sql-table の「キー」と「値」が別<text>になっている場合を見やすく結合
+          boxText = lines.join("\n");
+          const firstNested = allNestedTexts[0];
+          const fSize = parseFloat(getSvgProp(firstNested, "font-size") ?? "13") || 13;
+          boxFontSize = Math.max(7, Math.round(fSize * 0.6));
+          boxTextColor = toPptxHex(getSvgProp(firstNested, "fill"), "1E293B");
+        }
+      } else {
+        // コンテナの場合は直下の見出し<text>だけを吸収
+        g.querySelectorAll(":scope > text").forEach((t) => consumedTextEls.add(t));
+      }
+
+      boxes.push({
+        x,
+        y,
+        w,
+        h,
+        shapeType,
+        fill: toPptxHex(getSvgProp(targetEl, "fill"), "FFFFFF"),
+        stroke: toPptxHex(getSvgProp(targetEl, "stroke"), "64748B"),
+        strokeWidth: Number(getSvgProp(targetEl, "stroke-width") ?? 1.5),
+        text: boxText,
+        fontSize: boxFontSize,
+        textColor: boxTextColor,
+        bold: richLabel?.bold ?? hasChildShapes,
+        isContainer: hasChildShapes,
+      });
+      continue;
+    }
+
+    // 図形を持たない純粋なテキストグループ（未吸収のタイトル・見出し・孤立エッジラベルのみ）
+    const directTexts = Array.from(g.querySelectorAll(":scope > text")).filter(
+      (t) => !consumedTextEls.has(t)
+    );
+    if (directTexts.length > 0 && richLabel && richLabel.text) {
+      directTexts.forEach((t) => consumedTextEls.add(t));
+      const inConn = Boolean(g.closest(".connection") || className.includes("label"));
+      labels.push({
+        x: richLabel.x,
+        y: richLabel.y,
+        text: inConn ? richLabel.text.replace(/\n+/g, " ") : richLabel.text,
+        fontSize: Math.max(9, Math.round(richLabel.fontSize * 0.72)),
+        color: richLabel.color,
+        bold: richLabel.bold,
+        hasWhiteBg: inConn,
+      });
+    }
+  }
+
+
+  // 2. 深い階層も含めて「塗りつぶしなし(fill=none)の線パス」を矢印として抽出
+  const allPaths = Array.from(svgEl.querySelectorAll("path"));
+  for (const pathEl of allPaths) {
+    const fill = getSvgProp(pathEl, "fill");
+    const stroke = getSvgProp(pathEl, "stroke");
+    if ((fill && fill !== "none" && fill !== "transparent") || !stroke || stroke === "none") {
+      continue;
+    }
+    const d = pathEl.getAttribute("d") ?? "";
+    const pts = extractPathEndpoints(d);
+    if (!pts || Math.hypot(pts.x2 - pts.x1, pts.y2 - pts.y1) < 12) continue;
+
+    arrows.push({
+      ...pts,
+      stroke: toPptxHex(stroke, "64748B"),
+      strokeWidth: Number(getSvgProp(pathEl, "stroke-width") ?? 1.5),
+      dashed: Boolean(getSvgProp(pathEl, "stroke-dasharray")),
+    });
+  }
+
+  // 3. PowerPoint スライド生成（16:9 ワイド）
+  const pptx = new PptxGenJS();
+  pptx.layout = "LAYOUT_WIDE"; // 13.333 x 7.5 inches
+  const slide = pptx.addSlide();
+
+  slide.addText(title, {
+    x: 0.4,
+    y: 0.2,
+    w: 12.5,
+    h: 0.4,
+    fontSize: 14,
+    bold: true,
+    color: "475569",
+  });
+
+  const areaX = 0.5;
+  const areaY = 0.75;
+  const areaW = 12.3;
+  const areaH = 6.4;
+
+  const scale = Math.min(areaW / svgW, areaH / svgH);
+  const offsetX = areaX + (areaW - svgW * scale) / 2;
+  const offsetY = areaY + (areaH - svgH * scale) / 2;
+
+  const toSlideX = (val: number) => offsetX + (val - svgX) * scale;
+  const toSlideY = (val: number) => offsetY + (val - svgY) * scale;
+
+  // 大きい箱（コンテナ）が背面になるよう面積順に描画
+  boxes.sort((a, b) => b.w * b.h - a.w * a.h);
+/*
+  for (const b of boxes) {
+    const shapeMap: Record<ParsedBox["shapeType"], PptxGenJS.ShapeType> = {
+      rect: pptx.ShapeType.rect,
+      roundRect: pptx.ShapeType.roundRect,
+      ellipse: pptx.ShapeType.ellipse,
+      diamond: pptx.ShapeType.diamond,
+    };
+
+    slide.addText(b.text, {
+      shape: shapeMap[b.shapeType],
+      x: toSlideX(b.x),
+      y: toSlideY(b.y),
+      w: b.w * scale,
+      h: b.h * scale,
+      fill: { color: b.fill },
+      line: { color: b.stroke, width: Math.max(1, b.strokeWidth) },
+      fontSize: b.fontSize,
+      bold: b.bold,
+      color: b.textColor,
+      align: "center",
+      valign: b.isContainer ? "top" : "middle",
+      margin: b.isContainer ? [4, 4, 2, 4] : 0,
+    });
+  }
+*/
+  for (const b of boxes) {
+    const shapeMap: Record<ParsedBox["shapeType"], PptxGenJS.ShapeType> = {
+      rect: pptx.ShapeType.rect,
+      roundRect: pptx.ShapeType.roundRect,
+      ellipse: pptx.ShapeType.ellipse,
+      diamond: pptx.ShapeType.diamond,
+    };
+
+    slide.addText(b.text, {
+      shape: shapeMap[b.shapeType],
+      x: toSlideX(b.x),
+      y: toSlideY(b.y),
+      w: b.w * scale,
+      h: b.h * scale,
+      fill: { color: b.fill },
+      line: { color: b.stroke, width: Math.max(1, b.strokeWidth) },
+      // 箱からはみ出さないようフォント倍率を 0.62 に微調整
+      fontSize: Math.max(7, Math.round(b.fontSize * 0.9)),
+      bold: b.bold,
+      color: b.textColor,
+      align: "center",
+      valign: b.isContainer ? "top" : "middle",
+      margin: b.isContainer ? [4, 4, 2, 4] : 0,
+    });
+  }
+
+
+  // 矢印線を描画
+  for (const a of arrows) {
+    const x1 = toSlideX(a.x1);
+    const y1 = toSlideY(a.y1);
+    const x2 = toSlideX(a.x2);
+    const y2 = toSlideY(a.y2);
+
+    slide.addShape(pptx.ShapeType.line, {
+      x: Math.min(x1, x2),
+      y: Math.min(y1, y2),
+      w: Math.max(0.01, Math.abs(x2 - x1)),
+      h: Math.max(0.01, Math.abs(y2 - y1)),
+      flipH: x2 < x1,
+      flipV: y2 < y1,
+      line: {
+        color: a.stroke,
+        width: Math.max(1, a.strokeWidth),
+        dashType: a.dashed ? "dash" : "solid",
+        endArrowType: "triangle",
+      },
+    });
+  }
+
+  // 見出しタイトルと横書きエッジラベルを最前面に配置
+  /*
+  for (const lbl of labels) {
+    const estW = Math.max(1.4, lbl.text.length * 0.11);
+    const estH = 0.28;
+    slide.addText(lbl.text, {
+      x: toSlideX(lbl.x) - estW / 2,
+      y: toSlideY(lbl.y) - estH / 2 - (lbl.hasWhiteBg ? 0 : 0.08),
+      w: estW,
+      h: estH,
+      fontSize: lbl.fontSize,
+      bold: lbl.bold,
+      color: lbl.color,
+      fill: lbl.hasWhiteBg ? { color: "FFFFFF" } : undefined,
+      align: "center",
+      valign: "middle",
+      margin: 0,
+    });
+  }
+  */
+   // 見出しタイトルと横書きエッジラベルを最前面に配置
+  for (const lbl of labels) {
+    // 文字数に合わせたコンパクトな幅にして隣接ノードへの被りを防止
+    const estW = lbl.hasWhiteBg
+      ? Math.max(0.55, lbl.text.length * 0.085 + 0.16)
+      : Math.max(1.4, lbl.text.length * 0.12);
+    const estH = lbl.hasWhiteBg ? 0.22 : 0.3;
+
+    // コンテナ見出し（hasWhiteBg: false）は枠線と重ならないよう少し上(-0.20)へ配置
+    const yOffset = lbl.hasWhiteBg ? estH / 2 : estH / 2 + 0.16;
+
+    slide.addText(lbl.text, {
+      x: toSlideX(lbl.x) - estW / 2,
+      y: toSlideY(lbl.y) - yOffset,
+      w: estW,
+      h: estH,
+      fontSize: lbl.hasWhiteBg ? Math.max(7, lbl.fontSize - 1) : lbl.fontSize,
+      bold: lbl.bold,
+      color: lbl.color,
+      fill: lbl.hasWhiteBg ? { color: "FFFFFF" } : undefined,
+      align: "center",
+      valign: "middle",
+      margin: 0,
+    });
+  }
+
+  await pptx.writeFile({ fileName });
+}

@@ -1,0 +1,161 @@
+grid-columns: 1
+
+1: 1.  orthogonal {
+  layout: orthogonal
+  App -> API: Submit
+  API -> DB: Save job
+  API -> Worker: Start
+  Worker -> DB: Save result
+}
+
+2: 2. hierarchical {
+  layout: hierarchical
+  App -> API: Submit
+  API -> DB: Save job
+  API -> Worker: Start
+  Worker -> DB: Save result
+}
+
+3: 3. sequence {
+  layout: sequence
+  App -> API: Submit
+  API -> DB: Save job
+  API -> Worker: Start
+  Worker -> DB: Save result
+}
+
+vars.d2-config.layout-engine: tala
+4: 4. grid {
+  layout: grid {columns: 2; gap: 72}
+  App -> API: Submit
+  API -> DB: Save job
+  API -> Worker: Start
+  Worker -> DB: Save result
+}
+
+5: 5. cycle {
+  layout: cycle {center: API}
+  App -> API: Submit
+  API -> DB: Save job
+  API -> Worker: Start
+  Worker -> DB: Save result
+}
+
+6: 6. Mix and match {
+  layout: grid {
+    map: |
+      routes  ring
+      write   write
+    |
+  }
+  routes: Write routing {
+    layout: hierarchical
+    API -> A
+    API -> B
+    API -> C
+  }
+  ring: Replica order {
+    layout: cycle
+    A -> B -> C -> A
+  }
+  write: One write {
+    layout: sequence
+    API -> B: Store
+    B -> C: Replicate
+    C -> B: Stored
+    B -> API: Done
+  }
+}
+
+7: 7. Direction right {
+  layout: orthogonal
+  direction: right
+  App -> API -> DB
+  API -> Cache
+}
+
+8: 8. Direction up {
+  layout: orthogonal
+  direction: up
+  App -> API -> DB
+  API -> Cache
+}
+
+9: 9. Grid {
+  layout: grid {
+    map: |
+      Web     Mobile   _
+      API     API      Logs
+      Orders  Billing  Logs
+      DB      DB       Logs
+    |
+  }
+  Web -> API
+  Mobile -> API
+  API -> Orders -> DB
+  API -> Billing -> DB
+  API -> Logs
+  Billing -> Logs
+  DB -> Logs
+}
+
+10: 10. Hierarchical {
+  layout: hierarchical
+  direction: down
+  Build -> Tests -> Publish
+  Build -> Scan -> Publish
+  Build -> Lint -> Publish
+}
+
+11: 11. Diagonal connections {
+  layout: hierarchical
+  Build -> Tests -> Publish
+  Build -> Scan -> Publish
+  Build -> Lint -> Publish
+  Build -> Publish: preview
+}
+
+12: 12. Inside a container {
+  layout: orthogonal
+  direction: right
+  Push -> checks -> Deploy
+  checks: Checks {
+    shape: package
+    layout: hierarchical
+    direction: down
+    Build -> Test -> Sign
+    Build -> Scan -> Sign
+  }
+}
+
+13: 13. Cycle {
+  cluster: Cassandra {
+    layout: cycle
+    A -> B -> C -> D -> E -> F -> A
+    *.shape: circle
+  }
+  Orders.cql: "" {shape: port {side: right}}
+  Reports.cql: "" {shape: port {side: left}}
+  Orders.cql -> cluster.B: writes
+  Reports.cql -> cluster.E: reads
+}
+
+
+14: 14. Hub and Spoke {
+layout: cycle {center: bus}
+bus: Event bus
+Billing
+Search
+Warehouse
+Shipping
+Analytics
+Archive
+bus -> *
+(bus -> Billing)[0]: {
+  target-arrowhead: invoice
+}
+bus -> Billing: {
+  target-arrowhead: refund
+}
+
+}

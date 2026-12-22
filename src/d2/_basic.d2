@@ -1,0 +1,251 @@
+grid-columns: 1
+
+1: 1. Hello World {
+  hello -> world
+}
+
+2: 2. Labels {
+  x: I'm a Mac
+  y: And I'm a PC
+  x -> y: gazoontite
+}
+
+3: 3. Declaring a shape {
+  imAShape
+  im_a_shape
+  im a shape
+  i'm a shape
+  a-shape
+}
+
+4: 4. Customize shape type {
+  donut: {shape: circle}
+  database.shape: cylinder
+  you: {
+    shape: person
+  }
+}
+
+5: 5. Containers {
+  good chips: {
+    doritos
+    ruffles
+  }
+  bad chips.lays
+  bad chips.pringles
+
+  chocolate.chip.cookies
+}
+
+6: 6. Markdown text {
+  explanation: |md
+    # I can do headers
+
+    - lists
+    - lists
+
+    And other normal markdown stuff
+  |
+}
+7: 7. Latex {
+  plankton -> formula: will steal
+  formula: {
+    equation: |latex
+      \lim_{h \rightarrow 0 } \frac{f(x+h)-f(x)}{h}
+    |
+  }
+}
+
+8: 8. Code blocks {
+  explanation: |go
+    awsSession := From(c.Request.Context())
+    client := s3.New(awsSession)
+
+    ctx, cancelFn := context.WithTimeout(c.Request.Context(), AWS_TIMEOUT)
+    defer cancelFn()
+  |
+}
+
+9: 9. Icons and Images {
+  my network: {
+    icon: https://icons.d2lang.com/infra/019-network.svg
+  }
+  github: {
+    shape: image
+    icon: https://icons.d2lang.com/dev/github.svg
+  }
+}
+
+10: 10. SQL Tables {
+  costumes: {
+    shape: sql_table
+    id: int {constraint: primary_key}
+    silliness: int
+    monster: int
+    last_updated: timestamp
+  }
+
+  monsters: {
+    shape: sql_table
+    id: int {constraint: primary_key}
+    movie: string
+    weight: int
+    last_updated: timestamp
+  }
+
+  costumes.monster -> monsters.id
+}
+
+11: 11. UML Class {
+  D2 Parser: {
+    shape: class
+
+    +reader: io.RuneReader
+    # Default visibility is + so no need to specify.
+    readerPos: d2ast.Position
+
+    # Private field.
+    -lookahead: "[]rune"
+
+    # Escape the # to prevent being parsed as comment
+    # lookaheadPos: d2ast.Position
+    # Or just wrap in quotes
+    "#peekn(n int)": (s string, eof bool)
+
+    +peek(): (r rune, eof bool)
+    rewind()
+    commit()
+  }
+}
+
+12: 12. Sequence Diagrams {
+  shape: sequence_diagram
+  alice -> bob: What does it mean\nto be well-adjusted?
+  bob -> alice: The ability to play bridge or\ngolf as if they were games.
+}
+
+13: 13. Styling {
+  x: {
+    style: {
+      stroke: "#53C0D8"
+      stroke-width: 5
+      shadow: true
+    }
+  }
+
+  y: {
+    style: {
+      opacity: 0.6
+      fill: red
+      3d: true
+      stroke: black
+    }
+  }
+
+  x -> y: {
+    style: {
+      stroke: green
+      opacity: 0.5
+      stroke-width: 2
+      stroke-dash: 5
+    }
+  }
+}
+
+14: 14. Layout direction {
+  direction: right
+  x -> y -> z: onwards!
+}
+
+15: 15. Diagram title {
+  title: Hello Friends {
+    shape: text
+    style: {
+      font-size: 29
+      bold: true
+      underline: true
+    }
+  }
+  x -> y
+}
+
+16: 16. Tooltips {
+  x: {tooltip: Total abstinence is easier than perfect moderation}
+  y: {tooltip: I can't make my satellite dish PAYMENTS!}
+  x -> y
+}
+
+17: 17. Links {
+  x: I'm a Mac {
+    link: https://apple.com
+  }
+  y: And I'm a PC {
+    link: https://microsoft.com
+  }
+  x -> y: gazoontite
+}
+
+18: 18. Root styles {
+  style: {
+    fill: Beige
+    stroke: DarkBlue
+    stroke-width: 8
+    double-border: true
+    fill-pattern: lines
+  }
+
+  report: |md
+    # Report card
+
+    - Computer science: B
+    - Diagram making: A+
+  |
+}
+
+classes: {
+  shiny orb: {
+    label: ""
+    shape: circle
+    width: 40
+    style: {
+      fill: yellow
+      shadow: true
+    }
+  }
+}
+
+19: 19. Classes {
+  x.class: shiny orb
+  y.class: shiny orb
+  z.class: shiny orb
+}
+
+20: 20. Grid diagrams {
+  grid-rows: 2
+  Executive
+  Legislative
+  Judicial
+  The American Government.width: 400
+}
+
+21: 21. Variables {
+  vars: {
+    name: Joe
+    colors: {
+      primary: "#065535"
+    }
+  }
+
+  customer: ${name}
+  # ネストされた変数は「親キー.子キー」で参照する
+  customer.style.fill: ${colors.primary}
+}
+
+22: 22. Globs {
+  x
+  y
+  z
+
+  *.style.fill: yellow
+  x -> *
+}

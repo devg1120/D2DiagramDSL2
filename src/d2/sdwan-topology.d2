@@ -1,0 +1,45 @@
+direction: right
+
+isp_a: ISP-A (MPLS / 閉域網) {
+  shape: cloud
+  style.fill: "#eff6ff"
+}
+
+isp_b: ISP-B (インターネット回線) {
+  shape: cloud
+  style.fill: "#f1f5f9"
+}
+
+dc: データセンター (東京 DC) {
+  sdwan_dc: SD-WAN Hub
+  core: コアネットワーク
+  storage: 基幹ストレージ {
+    shape: cylinder
+  }
+  sdwan_dc -> core -> storage
+}
+
+branch_kobe: 神戸支社 {
+  sdwan_b1: SD-WAN Edge
+  lan_b1: 支社 LAN (10.10.0.0/24)
+  sdwan_b1 -> lan_b1
+}
+
+branch_osaka: 大阪支社 {
+  sdwan_b2: SD-WAN Edge
+  lan_b2: 支社 LAN (10.20.0.0/24)
+  sdwan_b2 -> lan_b2
+}
+
+dc.sdwan_dc <-> isp_a: 10Gbps
+dc.sdwan_dc <-> isp_b: 1Gbps
+
+isp_a <-> branch_kobe.sdwan_b1: 優先経路
+isp_b <-> branch_kobe.sdwan_b1: バックアップ {
+  style.stroke-dash: 4
+}
+
+isp_a <-> branch_osaka.sdwan_b2: 優先経路
+isp_b <-> branch_osaka.sdwan_b2: バックアップ {
+  style.stroke-dash: 4
+}

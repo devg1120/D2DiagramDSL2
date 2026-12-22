@@ -1,0 +1,51 @@
+direction: right
+
+init: ● {
+  width: 24
+  height: 24
+  style.fill: "#1e293b"
+}
+
+draft: 下書き (Draft) {
+  shape: rectangle
+  style.border-radius: 16
+  style.fill: "#f1f5f9"
+}
+
+pending: 決済待ち (Pending) {
+  shape: rectangle
+  style.border-radius: 16
+  style.fill: "#fefce8"
+}
+
+paid: 決済完了 (Paid) {
+  shape: rectangle
+  style.border-radius: 16
+  style.fill: "#dbeafe"
+}
+
+shipped: 発送済み (Shipped) {
+  shape: rectangle
+  style.border-radius: 16
+  style.fill: "#dcfce7"
+}
+
+cancelled: キャンセル (Cancelled) {
+  shape: rectangle
+  style.border-radius: 16
+  style.fill: "#fee2e2"
+  style.stroke: "#dc2626"
+}
+
+init -> draft: カート作成
+draft -> pending: 注文確定
+pending -> paid: 入金確認
+pending -> cancelled: 期限切れ / 取消 {
+  style.stroke: "#dc2626"
+  style.stroke-dash: 4
+}
+paid -> shipped: 出荷処理
+paid -> cancelled: 返金キャンセル {
+  style.stroke: "#dc2626"
+  style.stroke-dash: 4
+}
