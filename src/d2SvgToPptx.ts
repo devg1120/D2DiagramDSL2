@@ -467,8 +467,19 @@ export async function buildEditableD2PptxBlob(
       //className.includes("label") ||
       className.includes("fill-N7") ||
       (h < 26 && Number(el.getAttribute("rx") ?? 0) <= 2);
-
+/*
     if (isConnectionLabel || w < 42 || h < 34) {
+      if (w >= 8 && h >= 8) {
+        labelBgCenters.push({ cx: x + w / 2, cy: y + h / 2 });
+      }
+      continue;
+    }
+*/
+    // シーケンス図のアクティベーションベルト（ライフライン上の縦長バー：幅 6〜28px, 高さ 36px 以上）を判定
+    const isActivationBelt =
+      tag === "rect" && !isConnectionLabel && w >= 6 && w <= 28 && h >= 36;
+
+    if (!isActivationBelt && (isConnectionLabel || w < 42 || h < 34)) {
       if (w >= 8 && h >= 8) {
         labelBgCenters.push({ cx: x + w / 2, cy: y + h / 2 });
       }
@@ -768,6 +779,122 @@ export async function buildEditableD2PptxBlob(
   const toSlideX = (val: number) => offsetX + (val - svgX) * scale;
   const toSlideY = (val: number) => offsetY + (val - svgY) * scale;
 
+
+  // 矢印描画の共通ヘルパー関数
+  const drawArrowList = (targetArrows: ParsedArrow[]) => {
+    for (const a of targetArrows) {
+      const allPts: { x: number; y: number }[] = [];
+      for (const cmd of a.commands) {
+        if (cmd.type === "M" || cmd.type === "L") {
+          allPts.push({ x: toSlideX(cmd.x), y: toSlideY(cmd.y) });
+        } else if (cmd.type === "C") {
+          allPts.push({ x: toSlideX(cmd.x1), y: toSlideY(cmd.y1) });
+          allPts.push({ x: toSlideX(cmd.x2), y: toSlideY(cmd.y2) });
+          allPts.push({ x: toSlideX(cmd.x), y: toSlideY(cmd.y) });
+        }
+      }
+      if (allPts.length < 2) continue;
+
+      const minX = Math.min(...allPts.map((p) => p.x));
+      const minY = Math.min(...allPts.map((p) => p.y));
+      const maxX = Math.max(...allPts.map((p) => p.x));
+      const maxY = Math.max(...allPts.map((p) => p.y));
+
+      const boxW = Math.max(0.02, maxX - minX);
+      const boxH = Math.max(0.02, maxY - minY);
+
+      const custPoints: PptxGenJS.ShapeProps["points"] = [];
+      for (const cmd of a.commands) {
+        if (cmd.type === "M") {
+          custPoints.push({
+            x: toSlideX(cmd.x) - minX,
+            y: toSlideY(cmd.y) - minY,
+            moveTo: true,
+          });
+        } else if (cmd.type === "L") {
+          custPoints.push({
+            x: toSlideX(cmd.x) - minX,
+            y: toSlideY(cmd.y) - minY,
+          });
+        } else if (cmd.type === "C") {
+          custPoints.push({
+            x: toSlideX(cmd.x) - minX,
+            y: toSlideY(cmd.y) - minY,
+            curve: {
+              type: "cubic",
+              x1: toSlideX(cmd.x1) - minX,
+              y1: toSlideY(cmd.y1) - minY,
+              x2: toSlideX(cmd.x2) - minX,
+              y2: toSlideY(cmd.y2) - minY,
+            },
+          });
+        }
+      }
+
+      slide.addShape(pptx.ShapeType.custGeom, {
+        x: minX,
+        y: minY,
+        w: boxW,
+        h: boxH,
+        points: custPoints,
+        line: {
+          color: a.stroke,
+          width: Math.max(1, a.strokeWidth),
+          dashType: a.dashed ? "dash" : "solid",
+          endArrowType: a.hasEndArrow ? "triangle" : "none",
+        },
+      });
+    }
+  };
+
+  // 1. まずシーケンス図の縦ライフライン（破線）だけを最背面に描画（ベルトで上から隠せるようにする）
+  const lifelineArrows = arrows.filter((a) => a.dashed && !a.hasEndArrow);
+  const normalArrows = arrows.filter((a) => !(a.dashed && !a.hasEndArrow));
+  drawArrowList(lifelineArrows);
+
+  // 2. 次に図形・コンテナ・アクティベーションベルトを描画（縦ライフラインの上に重なる）
+  boxes.sort((a, b) => b.w * b.h - a.w * a.h);
+
+  for (const b of boxes) {
+    const shapeMap: Record<ParsedBox["shapeType"], PptxGenJS.ShapeType> = {
+      rect: pptx.ShapeType.rect,
+      roundRect: pptx.ShapeType.roundRect,
+      ellipse: pptx.ShapeType.ellipse,
+      diamond: pptx.ShapeType.diamond,
+      can: pptx.ShapeType.can,
+      hexagon: pptx.ShapeType.hexagon,
+      parallelogram: pptx.ShapeType.parallelogram,
+      cloud: pptx.ShapeType.cloud,
+      foldedCorner: pptx.ShapeType.foldedCorner,
+    };
+
+    const slideW = b.w * scale;
+    const slideH = b.h * scale;
+    const adjustedFontSize = fitFontSizeToBox(b.text, slideW, slideH, b.fontSize);
+
+    slide.addText(b.text, {
+      shape: shapeMap[b.shapeType],
+      rectRadius: b.shapeType === "roundRect" ? 0.05 : undefined,
+      x: toSlideX(b.x),
+      y: toSlideY(b.y),
+      w: slideW,
+      h: slideH,
+      fill: { color: b.fill },
+      line: { color: b.stroke, width: Math.max(1, b.strokeWidth) },
+      fontSize: adjustedFontSize,
+      lineSpacingMultiple: 0.95,
+      bold: b.bold,
+      color: b.textColor,
+      align: "center",
+      valign: "middle",
+      margin: 0,
+    });
+  }
+
+  // 3. 最後に通常の矢印（横向き矢印やフロー矢印）を最前面に描画
+  drawArrowList(normalArrows);
+
+/*
   boxes.sort((a, b) => b.w * b.h - a.w * a.h);
 
   for (const b of boxes) {
@@ -869,22 +996,9 @@ export async function buildEditableD2PptxBlob(
       },
     });
 
-/*
-    slide.addShape(pptx.ShapeType.custGeom, {
-      x: minX,
-      y: minY,
-      w: boxW,
-      h: boxH,
-      points: custPoints,
-      line: {
-        color: a.stroke,
-        width: Math.max(1, a.strokeWidth),
-        dashType: a.dashed ? "dash" : "solid",
-        endArrowType: a.dashed ? "none" : "triangle",
-      },
-    });
-*/
+
   }
+*/
 
   // すべての図形（boxes）の最も高い位置（最小Y座標）を取得
   const minBoxY = boxes.length > 0 ? Math.min(...boxes.map((b) => b.y)) : svgY + 100;
