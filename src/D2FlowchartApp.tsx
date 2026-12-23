@@ -582,39 +582,6 @@ const handleExportEditablePptx = async () => {
           style={{ display: "none" }}
         />
 
-        {/* 現在のカテゴリ表示バー */}
-        <div
-          style={{
-            display: "flex",
-            "align-items": "center",
-            "justify-content": "space-between",
-            "font-size": "12px",
-            color: "#334155",
-            padding: "2px 4px",
-          }}
-        >
-          <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
-            <span style={{ color: "#64748b", "font-weight": "600" }}>カテゴリ:</span>
-            <span
-              style={{
-                background: "#e2e8f0",
-                color: "#1e293b",
-                padding: "2px 8px",
-                "border-radius": "999px",
-                "font-weight": "600",
-                "font-family": "monospace",
-              }}
-            >
-              📂 {currentCategoryLabel()}
-            </span>
-          </div>
-
-          <Show when={currentExampleIndex() !== -1}>
-            <span style={{ color: "#64748b", "font-size": "11px" }}>
-              {currentExampleIndex() + 1} / {D2_EXAMPLES.length}
-            </span>
-          </Show>
-        </div>
       {/* 上段ツールバー */}
         <div
           style={{
@@ -627,6 +594,50 @@ const handleExportEditablePptx = async () => {
             "flex-wrap": "wrap",
           }}
         >
+
+
+        {/* 現在のカテゴリ表示バー */}
+        <div
+          style={{
+            display: "flex",
+            "align-items": "center",
+            "justify-content": "space-between",
+            "font-size": "12px",
+            color: "#334155",
+            padding: "2px 4px",
+          }}
+        >
+          <div style={{ display: "flex", 
+	          "align-items": "center", gap: "6px" }}>
+            <span
+              style={{
+                color: "#1e293b",
+		/* "background-color": "yellow", */
+                margin: "0px 10px 0px 2px",
+                /*padding: "4px 12px",*/
+		  width:"200px", 
+                "white-space": "nowrap",   /* 改行させない */
+                "overflow": "hidden",      /* はみ出した部分を隠す */
+                "vertical-align": "bottom", /* 行内の縦位置ズレ防止 */
+                "font-size": "13px",
+                "font-weight": "600",
+                "font-family": "monospace",
+              }}
+            >
+               {currentCategoryLabel()}
+            </span>
+          </div>
+
+          <Show when={currentExampleIndex() !== -1}>
+            <span style={{ color: "#64748b", "font-size": "11px" }}>
+              {currentExampleIndex() + 1} / {D2_EXAMPLES.length}
+            </span>
+          </Show>
+        </div>
+
+
+
+
           <button
             type="button"
             onClick={() => navigateExample(-1)}

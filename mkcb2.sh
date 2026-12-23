@@ -24,6 +24,7 @@ EXCLUDE_DIRS=(
   "assets"
   "public"
   "d2"
+  "examples"
 )
 
 # 2. 除外したいファイルパターンの配列（ワイルドカード * 指定可）
