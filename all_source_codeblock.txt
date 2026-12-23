@@ -14,6 +14,7 @@
 |  |--- d2SvgToPptx.ts
 |  |--- FlowchartDSL.tsx
 |  |--- index.tsx
+|  |--- PptxPreviewModal.tsx
 |--- tsconfig.app.json
 |--- tsconfig.json
 |--- tsconfig.node.json
@@ -46,8 +47,11 @@
     "@codemirror/view": "^6.44.3",
     "@d2lang/d2": "^0.5.0",
     "@solidjs/web": "^2.0.5",
+    "chart.js": "^4.6.3",
     "codemirror": "^6.0.2",
+    "jszip": "^3.10.2",
     "pptxgenjs": "^4.0.1",
+    "pptxviewjs": "^1.2.0",
     "solid-js": "^2.0.5"
   },
   "devDependencies": {
@@ -578,8 +582,9 @@ import { D2_EXAMPLES, D2_THEMES, type D2Example } from "./d2Examples";
 
 import { D2CodeMirrorEditor } from "./D2CodeMirrorEditor";
 import PptxGenJS from "pptxgenjs";
-import { exportEditableD2ToPptx } from "./d2SvgToPptx";
-
+//import { exportEditableD2ToPptx } from "./d2SvgToPptx";
+import { exportEditableD2ToPptx, buildEditableD2PptxBlob } from "./d2SvgToPptx";
+import { PptxPreviewModal } from "./PptxPreviewModal";
 
 type LayoutEngine = "dagre" | "elk" | "tala";
 
@@ -591,6 +596,8 @@ export default function D2FlowchartApp() {
   const [selectedId, setSelectedId] = createSignal(D2_EXAMPLES[0].id);
   const [code, setCode] = createSignal(D2_EXAMPLES[0].code);
   const [renderError, setRenderError] = createSignal<string | null>(null);
+
+  const [previewPptxBlob, setPreviewPptxBlob] = createSignal<Blob | null>(null);
 
   // カテゴリごとにグループ化したサンプル一覧（<optgroup>用）
   const groupedExamples = createMemo(() => {
@@ -1104,6 +1111,23 @@ const handleExportEditablePptx = async () => {
   }
 };
 
+const handlePreviewEditablePptx = async () => {
+  try {
+    const svg = renderedSvg();
+    if (!svg) return;
+    const title =
+      selectedId() === "imported" && importedFileName()
+        ? importedFileName()!
+        : D2_EXAMPLES.find((ex) => ex.id === selectedId())?.title ?? getBaseFilename();
+
+    const blob = await buildEditableD2PptxBlob(svg, title);
+    if (blob) {
+      setPreviewPptxBlob(blob);
+    }
+  } catch {
+    showNotice("PPTX プレビューの生成に失敗しました");
+  }
+};
 
   return (
     <div
@@ -1374,6 +1398,14 @@ const handleExportEditablePptx = async () => {
             >
               PPT 出力
             </button>
+
+            <button
+              type="button"
+              onClick={handlePreviewEditablePptx}
+              style={btnSecondaryStyle}
+            >
+              PPT プレビュー
+            </button>
           </div>
         </div>
 
@@ -1497,6 +1529,21 @@ const handleExportEditablePptx = async () => {
 
         </div>
       </div>
+
+
+      <PptxPreviewModal
+        pptxBlob={previewPptxBlob()}
+        fileName={`${getBaseFilename()}_editable.pptx`}
+        onClose={() => setPreviewPptxBlob(null)}
+        onDownload={() => {
+          const blob = previewPptxBlob();
+          if (blob) triggerDownload(blob, `${getBaseFilename()}_editable.pptx`);
+        }}
+      />
+
+
+
+
     </div>
   );
 }
@@ -1555,13 +1602,20 @@ const zoomBtnStyle = {
 
 import PptxGenJS from "pptxgenjs";
 
-
 type ParsedBox = {
   x: number;
   y: number;
   w: number;
   h: number;
-  shapeType: "rect" | "roundRect" | "ellipse" | "diamond";
+  shapeType:
+    | "rect"
+    | "roundRect"
+    | "ellipse"
+    | "diamond"
+    | "can"
+    | "hexagon"
+    | "parallelogram"
+    | "cloud";
   fill: string;
   stroke: string;
   strokeWidth: number;
@@ -1571,7 +1625,7 @@ type ParsedBox = {
   bold: boolean;
   isContainer: boolean;
 };
-/*
+
 type ParsedLabel = {
   x: number;
   y: number;
@@ -1580,17 +1634,7 @@ type ParsedLabel = {
   color: string;
   bold: boolean;
   hasWhiteBg: boolean;
-};
-*/
-type ParsedLabel = {
-  x: number;
-  y: number;
-  text: string;
-  fontSize: number;
-  color: string;
-  bold: boolean;
-  hasWhiteBg: boolean;
-  anchor: "start" | "middle" | "end"; // 追加
+  anchor: "start" | "middle" | "end";
 };
 
 type ParsedArrow = {
@@ -1605,14 +1649,20 @@ type PathCommand =
   | { type: "L"; x: number; y: number }
   | { type: "C"; x1: number; y1: number; x2: number; y2: number; x: number; y: number };
 
-
+type ParsedBadge = {
+  cx: number;
+  cy: number;
+  r: number;
+  fill: string;
+  text: string;
+  textColor: string;
+};
 
 function getAccumulatedTranslate(el: Element | null, rootSvg: Element): { tx: number; ty: number } {
   let tx = 0;
   let ty = 0;
   let curr: Element | null = el;
   while (curr && curr !== rootSvg) {
-    // 1. transform="translate(x, y)" の合算
     const transform = curr.getAttribute("transform");
     if (transform) {
       const match = transform.match(/translate\(\s*([-+]?\d*\.?\d+)(?:[\s,]+([-+]?\d*\.?\d+))?\s*\)/i);
@@ -1621,7 +1671,6 @@ function getAccumulatedTranslate(el: Element | null, rootSvg: Element): { tx: nu
         ty += Number(match[2]) || 0;
       }
     }
-    // 2. ネストされた <svg x="..." y="..."> のオフセット合算
     if (curr.tagName.toLowerCase() === "svg") {
       tx += Number(curr.getAttribute("x") ?? 0);
       ty += Number(curr.getAttribute("y") ?? 0);
@@ -1630,8 +1679,6 @@ function getAccumulatedTranslate(el: Element | null, rootSvg: Element): { tx: nu
   }
   return { tx, ty };
 }
-
-
 
 function parseSvgPathCommands(d: string): PathCommand[] {
   const commands: PathCommand[] = [];
@@ -1669,7 +1716,6 @@ function parseSvgPathCommands(d: string): PathCommand[] {
   }
   return commands;
 }
-
 function fitFontSizeToBox(
   text: string,
   boxWInch: number,
@@ -1770,16 +1816,14 @@ function resolveSvgPaint(
 
   return null;
 }
-
-export async function exportEditableD2ToPptx(
+export async function buildEditableD2PptxBlob(
   svgString: string,
-  title: string,
-  fileName: string
-): Promise<void> {
+  _title: string
+): Promise<Blob | null> {
   const parser = new DOMParser();
   const doc = parser.parseFromString(svgString, "image/svg+xml");
   const svgEl = doc.querySelector("svg");
-  if (!svgEl) return;
+  if (!svgEl) return null;
 
   const viewBox = svgEl.getAttribute("viewBox")?.split(/\s+/).map(Number);
   const svgX = viewBox?.[0] ?? 0;
@@ -1797,20 +1841,29 @@ export async function exportEditableD2ToPptx(
     color: string;
     bold: boolean;
     inConnection: boolean;
+    anchor: "start" | "middle" | "end";
   }[] = [];
   const arrows: ParsedArrow[] = [];
+  const badges: ParsedBadge[] = [];
 
-  // 1. すべての図形（rect / ellipse / polygon）を抽出
-  const shapeEls = Array.from(svgEl.querySelectorAll("rect, ellipse, circle, polygon"));
+  // 1. すべての図形（rect / ellipse / circle / polygon / 閉じられた path）を抽出
+  const shapeEls = Array.from(svgEl.querySelectorAll("rect, ellipse, circle, polygon, path"));
   for (const el of shapeEls) {
-    // <defs>, <marker>, <symbol>, <clipPath>, <mask>, <pattern> 内の定義用図形を完全に除外
     if (el.closest("defs, marker, symbol, clipPath, mask, pattern")) continue;
 
     const parentG = el.parentElement;
+    const grandParentG = parentG?.parentElement;
+    const className =
+      (el.getAttribute("class") ?? "") +
+      " " +
+      (parentG?.getAttribute("class") ?? "") +
+      " " +
+      (grandParentG?.getAttribute("class") ?? "");
 
-    const className = (el.getAttribute("class") ?? "") + " " + (parentG?.getAttribute("class") ?? "");
-
-    let x = 0, y = 0, w = 0, h = 0;
+    let x = 0,
+      y = 0,
+      w = 0,
+      h = 0;
     let shapeType: ParsedBox["shapeType"] = "rect";
     const tag = el.tagName.toLowerCase();
 
@@ -1843,11 +1896,85 @@ export async function exportEditableD2ToPptx(
         y = Math.min(...ys);
         w = Math.max(...xs) - x;
         h = Math.max(...ys) - y;
-        shapeType = pts.length === 4 ? "diamond" : "rect";
+        if (pts.length === 4) shapeType = "diamond";
+        else if (pts.length === 6) shapeType = "hexagon";
+        else shapeType = "rect";
+      }
+    } else if (tag === "path") {
+      if (el.closest(".connection")) continue;
+
+      const rawFill = resolveSvgPaint(el, "fill", svgEl);
+      if (!rawFill || rawFill === "none" || rawFill === "transparent") continue;
+
+      const d = el.getAttribute("d") ?? "";
+      const commands = parseSvgPathCommands(d);
+      if (commands.length < 3) continue;
+
+      const allX: number[] = [];
+      const allY: number[] = [];
+      for (const c of commands) {
+        allX.push(c.x);
+        allY.push(c.y);
+        if (c.type === "C") {
+          allX.push(c.x1, c.x2);
+          allY.push(c.y1, c.y2);
+        }
+      }
+      x = Math.min(...allX);
+      y = Math.min(...allY);
+      w = Math.max(...allX) - x;
+      h = Math.max(...allY) - y;
+
+      const hasCurves = commands.some((c) => c.type === "C");
+      const lineCommands = commands.filter((c) => c.type === "L");
+      const curveCommands = commands.filter((c) => c.type === "C");
+
+      const midX = x + w / 2;
+      const midY = y + h / 2;
+      const hasDiamondApex =
+        commands.some(
+          (c) =>
+            (Math.abs(c.x - midX) < w * 0.1 && (Math.abs(c.y - y) < 4 || Math.abs(c.y - (y + h)) < 4)) ||
+            (Math.abs(c.y - midY) < h * 0.1 && (Math.abs(c.x - x) < 4 || Math.abs(c.x - (x + w)) < 4))
+        );
+
+      if (className.includes("cylinder") || (curveCommands.length >= 2 && lineCommands.length <= 2)) {
+        shapeType = "can";
+      } else if (className.includes("diamond") || (lineCommands.length >= 3 && lineCommands.length <= 4 && hasDiamondApex)) {
+        shapeType = "diamond";
+      } else if (className.includes("cloud") || (curveCommands.length >= 6 && lineCommands.length <= 1)) {
+        shapeType = "cloud";
+      } else if (!hasCurves && (lineCommands.length === 3 || lineCommands.length === 4)) {
+        shapeType = "parallelogram";
+      } else if (!hasCurves && (lineCommands.length === 5 || lineCommands.length === 6)) {
+        shapeType = "hexagon";
+      } else {
+        shapeType = "rect";
       }
     }
 
+    // 親<g>やネスト<svg>の transform="translate(tx, ty)" を図形座標にも合算する
+    const { tx, ty } = getAccumulatedTranslate(el, svgEl);
+    x += tx;
+    y += ty;
+
     if (w >= svgW * 0.98 && h >= svgH * 0.98) continue;
+
+    // シーケンス図の連番バッジ（直径 12〜38px 程度の塗りつぶし円）を専用配列に確保
+    if ((tag === "circle" || tag === "ellipse") && w >= 12 && w <= 38 && Math.abs(w - h) < 3) {
+      const rawFill = resolveSvgPaint(el, "fill", svgEl);
+      if (rawFill && rawFill !== "none" && rawFill !== "transparent" && rawFill !== "#ffffff" && rawFill !== "white") {
+        badges.push({
+          cx: x + w / 2,
+          cy: y + h / 2,
+          r: w / 2,
+          fill: toPptxHex(rawFill, "0D32B2"),
+          text: "",
+          textColor: "FFFFFF",
+        });
+        continue;
+      }
+    }
 
     const isConnectionLabel =
       Boolean(el.closest(".connection")) ||
@@ -1855,16 +1982,12 @@ export async function exportEditableD2ToPptx(
       className.includes("fill-N7") ||
       (h < 26 && Number(el.getAttribute("rx") ?? 0) <= 2);
 
-
-    // 幅または高さが 30px 未満の小さな図形（タイトル横の装飾アイコンや極小パーツ）は箱から除外する
-    // ※ "job" などの通常ノードは D2 の仕様上、最小でも高さ 36px 以上あるため除外されません
     if (isConnectionLabel || w < 42 || h < 34) {
       if (w >= 8 && h >= 8) {
         labelBgCenters.push({ cx: x + w / 2, cy: y + h / 2 });
       }
       continue;
     }
-
 
     const isDuplicate = boxes.some(
       (b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2 && Math.abs(b.w - w) < 2 && Math.abs(b.h - h) < 2
@@ -1898,7 +2021,6 @@ export async function exportEditableD2ToPptx(
         inner.y + inner.h <= outer.y + outer.h + 2
     );
   }
-
   // 2. すべての <text> を収集
   const textEls = Array.from(svgEl.querySelectorAll("text"));
   for (const t of textEls) {
@@ -1912,15 +2034,12 @@ export async function exportEditableD2ToPptx(
     const sizeRaw = getSvgProp(t, "font-size") ?? "13";
     const weightRaw = getSvgProp(t, "font-weight") ?? "";
     const inConnection = Boolean(t.closest(".connection"));
-    
-
 
     const { tx, ty } = getAccumulatedTranslate(t, svgEl);
     const firstSpan = tspans[0];
     const rawX = Number(t.getAttribute("x") ?? firstSpan?.getAttribute("x") ?? 0);
     const rawY = Number(t.getAttribute("y") ?? firstSpan?.getAttribute("y") ?? 0);
 
-    // 親<g>の text-anchor も確認する
     const rawAnchor =
       getSvgProp(t, "text-anchor") ??
       getSvgProp(t.parentElement, "text-anchor") ??
@@ -1938,19 +2057,25 @@ export async function exportEditableD2ToPptx(
       inConnection,
       anchor,
     });
-
-
-
   }
 
-
-  // 3. 座標判定：末端ノード（!isContainer）の内部テキストだけを箱に統合する
+  // 3. 座標判定：バッジ数字・箱の内部テキスト・独立ラベルへ振り分け
   const floatingLabels: ParsedLabel[] = [];
   rawTexts.sort((a, b) => (Math.abs(a.y - b.y) < 4 ? a.x - b.x : a.y - b.y));
 
   const leafBoxes = boxes.filter((b) => !b.isContainer);
 
   for (const rt of rawTexts) {
+    // シーケンス図の丸数字バッジ（badges）の中心にある数字かチェック
+    const hitBadge = badges.find(
+      (bg) => Math.hypot(bg.cx - rt.x, bg.cy - rt.y) <= bg.r + 3
+    );
+    if (hitBadge) {
+      hitBadge.text = rt.text.trim();
+      hitBadge.textColor = rt.color;
+      continue;
+    }
+
     const targetBox = [...leafBoxes]
       .reverse()
       .find(
@@ -1965,13 +2090,12 @@ export async function exportEditableD2ToPptx(
       floatingLabels.push({
         x: rt.x,
         y: rt.y,
-        //text: rt.text.replace(/\n+/g, " "),
         text: rt.text,
         fontSize: rt.fontSize,
         color: rt.color,
         bold: rt.bold,
         hasWhiteBg: true,
-	anchor: rt.anchor, // 追加
+        anchor: rt.anchor,
       });
       continue;
     }
@@ -1991,23 +2115,19 @@ export async function exportEditableD2ToPptx(
       floatingLabels.push({
         x: rt.x,
         y: rt.y,
-        //text: rt.text.replace(/\n+/g, " "),
         text: rt.text,
         fontSize: rt.fontSize,
         color: rt.color,
         bold: rt.bold,
         hasWhiteBg: false,
-	anchor: rt.anchor, // 追加
+        anchor: rt.anchor,
       });
     }
   }
 
   // 4. 矢印パス（fill="none"）の抽出
-
-  // 4. 矢印パス（fill="none"）の抽出
   const allPaths = Array.from(svgEl.querySelectorAll("path"));
   for (const pathEl of allPaths) {
-    // 1. <defs>, <marker>, <symbol>, <clipPath> 内の定義用パスは除外
     if (pathEl.closest("defs, marker, symbol, clipPath")) continue;
 
     const fill = getSvgProp(pathEl, "fill");
@@ -2022,7 +2142,6 @@ export async function exportEditableD2ToPptx(
     const commands = parseSvgPathCommands(d);
     if (commands.length < 2) continue;
 
-    // 2. パスの座標範囲を計算し、極小のアイコン用パス（幅・高さともに 25px 未満）を除外
     const pts = commands.map((c) => ({ x: c.x, y: c.y }));
     const spanX = Math.max(...pts.map((p) => p.x)) - Math.min(...pts.map((p) => p.x));
     const spanY = Math.max(...pts.map((p) => p.y)) - Math.min(...pts.map((p) => p.y));
@@ -2043,22 +2162,11 @@ export async function exportEditableD2ToPptx(
       dashed: Boolean(dash),
     });
   }
-
   // 5. PowerPoint スライド生成
   const pptx = new PptxGenJS();
   pptx.layout = "LAYOUT_WIDE";
   const slide = pptx.addSlide();
-/*
-  slide.addText(title, {
-    x: 0.4,
-    y: 0.2,
-    w: 12.5,
-    h: 0.4,
-    fontSize: 14,
-    bold: true,
-    color: "475569",
-  });
-*/
+
   const areaX = 0.5;
   const areaY = 0.75;
   const areaW = 12.3;
@@ -2079,6 +2187,10 @@ export async function exportEditableD2ToPptx(
       roundRect: pptx.ShapeType.roundRect,
       ellipse: pptx.ShapeType.ellipse,
       diamond: pptx.ShapeType.diamond,
+      can: pptx.ShapeType.can,
+      hexagon: pptx.ShapeType.hexagon,
+      parallelogram: pptx.ShapeType.parallelogram,
+      cloud: pptx.ShapeType.cloud,
     };
 
     const slideW = b.w * scale;
@@ -2163,11 +2275,10 @@ export async function exportEditableD2ToPptx(
         color: a.stroke,
         width: Math.max(1, a.strokeWidth),
         dashType: a.dashed ? "dash" : "solid",
-        endArrowType: "triangle",
+        endArrowType: a.dashed ? "none" : "triangle",
       },
     });
   }
-
 
   // すべての図形（boxes）の最も高い位置（最小Y座標）を取得
   const minBoxY = boxes.length > 0 ? Math.min(...boxes.map((b) => b.y)) : svgY + 100;
@@ -2178,7 +2289,6 @@ export async function exportEditableD2ToPptx(
     topCandidates.length > 0
       ? topCandidates.reduce((min, cur) => (cur.y < min.y ? cur : min))
       : null;
-
 
   for (const lbl of floatingLabels) {
     const scaledPt = lbl.fontSize * scale * 72;
@@ -2200,15 +2310,12 @@ export async function exportEditableD2ToPptx(
       ? Math.max(0.13, (finalFontSize * 1.35) / 72)
       : Math.max(0.16, (finalFontSize * 1.35) / 72);
 
-    // 図形の最上端よりさらに上にあるラベルは「図全体のタイトル」とみなしてスライド中央に配置
-    //const isDiagramTitle = !lbl.hasWhiteBg && lbl.y < minBoxY - 15;
     const isDiagramTitle = lbl === diagramTitleLabel;
 
     let boxX = toSlideX(lbl.x);
     let textAlign: "left" | "center" | "right" = "left";
 
     if (isDiagramTitle) {
-      // スライドの図表エリア（areaX 〜 areaX + areaW）のど真ん中に配置
       boxX = areaX + (areaW - estW) / 2;
       textAlign = "center";
     } else if (lbl.anchor === "middle") {
@@ -2236,8 +2343,47 @@ export async function exportEditableD2ToPptx(
     });
   }
 
+  // シーケンス図の丸数字バッジ（青い円＋白数字）を最前面に配置
+  for (const bg of badges) {
+    if (!bg.text) continue;
+    const diaInch = Math.max(0.18, bg.r * 2 * scale);
+    slide.addText(bg.text, {
+      shape: pptx.ShapeType.ellipse,
+      x: toSlideX(bg.cx) - diaInch / 2,
+      y: toSlideY(bg.cy) - diaInch / 2,
+      w: diaInch,
+      h: diaInch,
+      fill: { color: bg.fill },
+      line: { color: bg.fill, width: 0.5 },
+      fontSize: Math.max(6, Math.round(diaInch * 72 * 0.6)),
+      bold: true,
+      color: "FFFFFF",
+      align: "center",
+      valign: "middle",
+      margin: 0,
+    });
+  }
 
-  await pptx.writeFile({ fileName });
+  const output = await pptx.write({ outputType: "blob" });
+  return output as Blob;
+}
+
+export async function exportEditableD2ToPptx(
+  svgString: string,
+  title: string,
+  fileName: string
+): Promise<void> {
+  const blob = await buildEditableD2PptxBlob(svgString, title);
+  if (!blob) return;
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 ```
@@ -2509,6 +2655,289 @@ import App from './D2FlowchartApp'
 const root = document.getElementById('root')
 
 render(() => <App />, root!)
+
+```
+
+
+##############################################
+### ./src/PptxPreviewModal.tsx 
+##############################################
+
+```tsx:./src/PptxPreviewModal.tsx
+
+import { createSignal, onCleanup, Show } from "solid-js";
+import { PPTXViewer } from "pptxviewjs";
+
+export function PptxPreviewModal(props: {
+  pptxBlob: Blob | null;
+  fileName: string;
+  onClose: () => void;
+  onDownload: () => void;
+}) {
+  const [isLoading, setIsLoading] = createSignal(false);
+  const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
+  const [zoom, setZoom] = createSignal(1.0);
+  // 最初から大きく見やすい基準サイズ（1280 x 720）
+  const BASE_W = 1280;
+  const BASE_H = 720;
+
+  const renderPptxToCanvas = async (canvasEl: HTMLCanvasElement, blob: Blob) => {
+    setIsLoading(true);
+    setErrorMsg(null);
+
+    // 2倍以上の高DPI（Retina相当）で文字・線をくっきり描画させるため devicePixelRatio を一時的に引き上げる
+    const originalDpr = window.devicePixelRatio;
+    const targetDpr = Math.max(originalDpr || 1, 2.5);
+
+    try {
+      Object.defineProperty(window, "devicePixelRatio", {
+        value: targetDpr,
+        configurable: true,
+      });
+
+      // PPTXViewer が参照する論理サイズを大きく設定
+      canvasEl.style.width = `${BASE_W}px`;
+      canvasEl.style.height = `${BASE_H}px`;
+
+      const viewer = new PPTXViewer({ canvas: canvasEl });
+      const file = new File([blob], props.fileName, {
+        type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      });
+      await viewer.loadFile(file);
+      await viewer.render();
+
+      // render() 後も論理表示サイズを維持してにじみを防ぐ
+      canvasEl.style.width = `${BASE_W}px`;
+      canvasEl.style.height = `${BASE_H}px`;
+    } catch (err) {
+      setErrorMsg(`プレビュー描画エラー: ${String(err)}`);
+    } finally {
+      // devicePixelRatio を元に戻す
+      Object.defineProperty(window, "devicePixelRatio", {
+        value: originalDpr,
+        configurable: true,
+      });
+      setIsLoading(false);
+    }
+  };
+
+  const adjustZoom = (delta: number) => {
+    setZoom((z) => Math.min(2.0, Math.max(0.6, Number((z + delta).toFixed(2)))));
+  };
+
+  // Esc キーでモーダルを閉じる
+  const handleKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && props.pptxBlob) {
+      props.onClose();
+    }
+  };
+  window.addEventListener("keydown", handleKeyDown);
+  onCleanup(() => {
+    window.removeEventListener("keydown", handleKeyDown);
+  });
+
+  return (
+    <Show when={props.pptxBlob}>
+      {(blobAccessor) => (
+        <div
+          onClick={props.onClose}
+          style={{
+            position: "fixed",
+            inset: "0",
+            "z-index": 1000,
+            background: "rgba(15, 23, 42, 0.75)",
+            display: "flex",
+            "align-items": "center",
+            "justify-content": "center",
+            padding: "12px",
+            "backdrop-filter": "blur(2px)",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: "#ffffff",
+              "border-radius": "12px",
+              width: "96vw",
+              "max-width": "1600px",
+              height: "94vh",
+              "box-shadow": "0 20px 25px -5px rgba(0, 0, 0, 0.3)",
+              display: "flex",
+              "flex-direction": "column",
+              overflow: "hidden",
+            }}
+          >
+            {/* モーダルヘッダー */}
+            <div
+              style={{
+                display: "flex",
+                "align-items": "center",
+                "justify-content": "space-between",
+                padding: "10px 16px",
+                background: "#f8fafc",
+                "border-bottom": "1px solid #e2e8f0",
+                "flex-shrink": 0,
+              }}
+            >
+              <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+                <span style={{ "font-weight": "700", "font-size": "14px", color: "#1e293b" }}>
+                  📊 PPTX プレビュー
+                </span>
+                <span style={{ "font-size": "12px", color: "#64748b", "font-family": "monospace" }}>
+                  ({props.fileName})
+                </span>
+              </div>
+
+              {/* ズームコントロール ＋ 保存・閉じるボタン */}
+              <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    "align-items": "center",
+                    gap: "4px",
+                    background: "#ffffff",
+                    padding: "3px 8px",
+                    "border-radius": "6px",
+                    border: "1px solid #cbd5e1",
+                    "font-size": "12px",
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => adjustZoom(-0.15)}
+                    style={{ border: "none", background: "transparent", cursor: "pointer", "font-weight": "700" }}
+                  >
+                    −
+                  </button>
+                  <span style={{ "min-width": "44px", "text-align": "center", "font-weight": "600", color: "#334155" }}>
+                    {Math.round(zoom() * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => adjustZoom(0.15)}
+                    style={{ border: "none", background: "transparent", cursor: "pointer", "font-weight": "700" }}
+                  >
+                    ＋
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoom(1.0)}
+                    style={{
+                      border: "none",
+                      "border-left": "1px solid #e2e8f0",
+                      "padding-left": "6px",
+                      background: "transparent",
+                      cursor: "pointer",
+                      color: "#475569",
+                      "font-size": "11px",
+                    }}
+                  >
+                    100%
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={props.onDownload}
+                  style={{
+                    padding: "6px 12px",
+                    "font-size": "12px",
+                    "font-weight": "600",
+                    "border-radius": "6px",
+                    border: "1px solid #2563eb",
+                    background: "#2563eb",
+                    color: "#ffffff",
+                    cursor: "pointer",
+                  }}
+                >
+                  ⬇ この PPTX を保存
+                </button>
+                <button
+                  type="button"
+                  onClick={props.onClose}
+                  style={{
+                    padding: "6px 12px",
+                    "font-size": "12px",
+                    "font-weight": "600",
+                    "border-radius": "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#334155",
+                    cursor: "pointer",
+                  }}
+                >
+                  ✕ 閉じる (Esc)
+                </button>
+              </div>
+            </div>
+
+            {/* スライド描画エリア */}
+            <div
+              style={{
+                position: "relative",
+                flex: 1,
+                background: "#cbd5e1",
+                padding: "20px",
+                display: "grid",
+                "place-items": "center",
+                overflow: "auto",
+              }}
+            >
+              <Show when={isLoading()}>
+                <div
+                  style={{
+                    position: "absolute",
+                    "z-index": 10,
+                    background: "rgba(255,255,255,0.95)",
+                    padding: "10px 18px",
+                    "border-radius": "8px",
+                    "font-size": "13px",
+                    "font-weight": "600",
+                    color: "#334155",
+                    "box-shadow": "0 2px 8px rgba(0,0,0,0.1)",
+                  }}
+                >
+                  PPTX を高精細レンダリング中...
+                </div>
+              </Show>
+
+              <Show when={errorMsg()}>
+                <div style={{ color: "#dc2626", "font-size": "13px", padding: "16px" }}>
+                  {errorMsg()}
+                </div>
+              </Show>
+
+              <div
+                style={{
+                  width: `${BASE_W * zoom()}px`,
+                  height: `${BASE_H * zoom()}px`,
+                  position: "relative",
+                  "box-shadow": "0 10px 25px rgba(0, 0, 0, 0.2)",
+                  "border-radius": "4px",
+                  background: "#ffffff",
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    "transform-origin": "top left",
+                    transform: `scale(${zoom()})`,
+                  }}
+                >
+                  <canvas
+                    ref={(el) => {
+                      queueMicrotask(() => renderPptxToCanvas(el, blobAccessor()));
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </Show>
+  );
+}
 
 ```
 

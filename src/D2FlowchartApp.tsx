@@ -18,8 +18,9 @@ import { D2_EXAMPLES, D2_THEMES, type D2Example } from "./d2Examples";
 
 import { D2CodeMirrorEditor } from "./D2CodeMirrorEditor";
 import PptxGenJS from "pptxgenjs";
-import { exportEditableD2ToPptx } from "./d2SvgToPptx";
-
+//import { exportEditableD2ToPptx } from "./d2SvgToPptx";
+import { exportEditableD2ToPptx, buildEditableD2PptxBlob } from "./d2SvgToPptx";
+import { PptxPreviewModal } from "./PptxPreviewModal";
 
 type LayoutEngine = "dagre" | "elk" | "tala";
 
@@ -31,6 +32,8 @@ export default function D2FlowchartApp() {
   const [selectedId, setSelectedId] = createSignal(D2_EXAMPLES[0].id);
   const [code, setCode] = createSignal(D2_EXAMPLES[0].code);
   const [renderError, setRenderError] = createSignal<string | null>(null);
+
+  const [previewPptxBlob, setPreviewPptxBlob] = createSignal<Blob | null>(null);
 
   // カテゴリごとにグループ化したサンプル一覧（<optgroup>用）
   const groupedExamples = createMemo(() => {
@@ -544,6 +547,23 @@ const handleExportEditablePptx = async () => {
   }
 };
 
+const handlePreviewEditablePptx = async () => {
+  try {
+    const svg = renderedSvg();
+    if (!svg) return;
+    const title =
+      selectedId() === "imported" && importedFileName()
+        ? importedFileName()!
+        : D2_EXAMPLES.find((ex) => ex.id === selectedId())?.title ?? getBaseFilename();
+
+    const blob = await buildEditableD2PptxBlob(svg, title);
+    if (blob) {
+      setPreviewPptxBlob(blob);
+    }
+  } catch {
+    showNotice("PPTX プレビューの生成に失敗しました");
+  }
+};
 
   return (
     <div
@@ -814,6 +834,14 @@ const handleExportEditablePptx = async () => {
             >
               PPT 出力
             </button>
+
+            <button
+              type="button"
+              onClick={handlePreviewEditablePptx}
+              style={btnSecondaryStyle}
+            >
+              PPT プレビュー
+            </button>
           </div>
         </div>
 
@@ -937,6 +965,21 @@ const handleExportEditablePptx = async () => {
 
         </div>
       </div>
+
+
+      <PptxPreviewModal
+        pptxBlob={previewPptxBlob()}
+        fileName={`${getBaseFilename()}_editable.pptx`}
+        onClose={() => setPreviewPptxBlob(null)}
+        onDownload={() => {
+          const blob = previewPptxBlob();
+          if (blob) triggerDownload(blob, `${getBaseFilename()}_editable.pptx`);
+        }}
+      />
+
+
+
+
     </div>
   );
 }
