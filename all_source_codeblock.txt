@@ -1615,7 +1615,8 @@ type ParsedBox = {
     | "can"
     | "hexagon"
     | "parallelogram"
-    | "cloud";
+    | "cloud"
+    | "foldedCorner"; 
   fill: string;
   stroke: string;
   strokeWidth: number;
@@ -1897,6 +1898,7 @@ export async function buildEditableD2PptxBlob(
         w = Math.max(...xs) - x;
         h = Math.max(...ys) - y;
         if (pts.length === 4) shapeType = "diamond";
+        else if (pts.length === 5) shapeType = "foldedCorner"; // 5頂点のポリゴン＝ペーパー（ノート）図形
         else if (pts.length === 6) shapeType = "hexagon";
         else shapeType = "rect";
       }
@@ -1944,9 +1946,19 @@ export async function buildEditableD2PptxBlob(
         shapeType = "diamond";
       } else if (className.includes("cloud") || (curveCommands.length >= 6 && lineCommands.length <= 1)) {
         shapeType = "cloud";
+
       } else if (!hasCurves && (lineCommands.length === 3 || lineCommands.length === 4)) {
-        shapeType = "parallelogram";
-      } else if (!hasCurves && (lineCommands.length === 5 || lineCommands.length === 6)) {
+        // 4辺（M+L×3 or M+L×4）：
+        // 頂点（M と L の合計）が 5個（M 1個 + L 4個）なら「右上が折れたペーパー（ノート）図形」
+        const totalVertices = commands.filter((c) => c.type === "M" || c.type === "L").length;
+        if (totalVertices === 5) {
+          shapeType = "foldedCorner";
+        } else {
+          shapeType = "parallelogram";
+        }
+     } else if (!hasCurves && lineCommands.length === 5) {
+        shapeType = "foldedCorner";
+      } else if (!hasCurves && lineCommands.length === 6) {
         shapeType = "hexagon";
       } else {
         shapeType = "rect";
@@ -2066,13 +2078,13 @@ export async function buildEditableD2PptxBlob(
   const leafBoxes = boxes.filter((b) => !b.isContainer);
 
   for (const rt of rawTexts) {
-    // シーケンス図の丸数字バッジ（badges）の中心にある数字かチェック
+    // 1. 既存の badges 円にヒットするかチェック
     const hitBadge = badges.find(
-      (bg) => Math.hypot(bg.cx - rt.x, bg.cy - rt.y) <= bg.r + 3
+      (bg) => Math.hypot(bg.cx - rt.x, bg.cy - rt.y) <= bg.r + 6
     );
     if (hitBadge) {
       hitBadge.text = rt.text.trim();
-      hitBadge.textColor = rt.color;
+      hitBadge.textColor = "FFFFFF";
       continue;
     }
 
@@ -2081,6 +2093,29 @@ export async function buildEditableD2PptxBlob(
       .find(
         (b) => rt.x >= b.x - 2 && rt.x <= b.x + b.w + 2 && rt.y >= b.y - 2 && rt.y <= b.y + b.h + 2
       );
+
+    // 2. 箱の外側にある「1〜2桁の数字だけのテキスト（"1", "2", "3", "4" 等）」は
+    //    所属クラスに関わらずすべてシーケンス番号バッジとして生成する
+     // 2. 箱の外側にある「1〜2桁の数字だけのテキスト（"1", "2", "3", "4" 等）」は
+    //    シーケンス番号バッジとして生成する
+    const trimmed = rt.text.trim();
+    if (!targetBox && /^\d{1,2}$/.test(trimmed)) {
+      // D2の数字<text>は左端(start)かつベースライン基準で配置されているため、
+      // 文字幅の半分だけ右へ、フォント高さの約35%だけ上へ補正して円の中心を合わせる
+      const charHalfW = rt.anchor === "middle" ? 0 : rt.fontSize * 0.3 * trimmed.length;
+      const baselineOffsetY = rt.fontSize * 0.35;
+
+      badges.push({
+        cx: rt.x + charHalfW,
+        cy: rt.y - baselineOffsetY,
+        r: Math.max(8.5, rt.fontSize * 0.68), // 一回りスリムな半径に調整
+        fill: "0D32B2",
+        text: trimmed,
+        textColor: "FFFFFF",
+      });
+      continue;
+    }
+
 
     const isNearLabelBg =
       !targetBox &&
@@ -2130,6 +2165,7 @@ export async function buildEditableD2PptxBlob(
   for (const pathEl of allPaths) {
     if (pathEl.closest("defs, marker, symbol, clipPath")) continue;
 
+
     const fill = getSvgProp(pathEl, "fill");
     const stroke =
       getSvgProp(pathEl, "stroke") ??
@@ -2143,9 +2179,38 @@ export async function buildEditableD2PptxBlob(
     if (commands.length < 2) continue;
 
     const pts = commands.map((c) => ({ x: c.x, y: c.y }));
-    const spanX = Math.max(...pts.map((p) => p.x)) - Math.min(...pts.map((p) => p.x));
-    const spanY = Math.max(...pts.map((p) => p.y)) - Math.min(...pts.map((p) => p.y));
-    if (spanX < 25 && spanY < 25) continue;
+
+
+    const minPx = Math.min(...pts.map((p) => p.x));
+    const maxPx = Math.max(...pts.map((p) => p.x));
+    const minPy = Math.min(...pts.map((p) => p.y));
+    const maxPy = Math.max(...pts.map((p) => p.y));
+    const spanX = maxPx - minPx;
+    const spanY = maxPy - minPy;
+
+    // 1. 極小のアイコン・装飾パスを除外
+    if (spanX < 35 && spanY < 35) continue;
+
+    // 2. ペーパー（ノート）図形の右上折り返し線などの「短い斜め・L字デコレーション（コマンド3個以下 かつ 80px未満）」を除外
+    //    ※通常の矢印は水平・垂直・長距離、またはコの字（4コマンド以上）のため影響を受けません
+    if (commands.length <= 3 && spanX >= 5 && spanY >= 5 && spanX < 80 && spanY < 80) {
+      continue;
+    }
+
+    // 3. すでに抽出したボックスの内部に完全に収まっている装飾線を除外
+    const isInsideBoxDecoration =
+      spanX < 80 &&
+      spanY < 80 &&
+      boxes.some(
+        (b) =>
+          !b.isContainer &&
+          minPx >= b.x - 6 &&
+          maxPx <= b.x + b.w + 6 &&
+          minPy >= b.y - 6 &&
+          maxPy <= b.y + b.h + 6
+      );
+    if (isInsideBoxDecoration) continue;
+
 
     const dash =
       getSvgProp(pathEl, "stroke-dasharray") ??
@@ -2191,6 +2256,7 @@ export async function buildEditableD2PptxBlob(
       hexagon: pptx.ShapeType.hexagon,
       parallelogram: pptx.ShapeType.parallelogram,
       cloud: pptx.ShapeType.cloud,
+      foldedCorner: pptx.ShapeType.foldedCorner, // 追加
     };
 
     const slideW = b.w * scale;
@@ -2290,6 +2356,9 @@ export async function buildEditableD2PptxBlob(
       ? topCandidates.reduce((min, cur) => (cur.y < min.y ? cur : min))
       : null;
 
+  // 描画済みラベルのスライド座標を記録（シーケンス図の丸数字の位置合わせ用）
+  const placedLabels: { leftX: number; centerY: number }[] = [];
+
   for (const lbl of floatingLabels) {
     const scaledPt = lbl.fontSize * scale * 72;
     const finalFontSize = lbl.hasWhiteBg
@@ -2326,9 +2395,20 @@ export async function buildEditableD2PptxBlob(
       textAlign = "right";
     }
 
+    const boxY = isDiagramTitle
+      ? 0.25
+      : toSlideY(lbl.y) - estH / 2 - (lbl.hasWhiteBg ? 0 : 0.04);
+
+    if (!isDiagramTitle) {
+      placedLabels.push({
+        leftX: boxX,
+        centerY: boxY + estH / 2,
+      });
+    }
+
     slide.addText(lbl.text, {
       x: boxX,
-      y: isDiagramTitle ? 0.25 : toSlideY(lbl.y) - estH / 2 - (lbl.hasWhiteBg ? 0 : 0.04),
+      y: boxY,
       w: estW,
       h: estH,
       fontSize: isDiagramTitle ? Math.max(12, finalFontSize) : finalFontSize,
@@ -2343,19 +2423,35 @@ export async function buildEditableD2PptxBlob(
     });
   }
 
-  // シーケンス図の丸数字バッジ（青い円＋白数字）を最前面に配置
+  // シーケンス図の丸数字バッジ（青い円＋白数字）を、同じ高さにあるラベルのすぐ左隣に配置
   for (const bg of badges) {
     if (!bg.text) continue;
-    const diaInch = Math.max(0.18, bg.r * 2 * scale);
+    const diaInch = Math.max(0.14, bg.r * 2 * scale);
+    const rawCenterY = toSlideY(bg.cy);
+
+    // 同じY座標（±0.18インチ以内）にあるメッセージラベルを検索
+    const matchedLabel = placedLabels.find(
+      (pl) => Math.abs(pl.centerY - rawCenterY) < 0.18
+    );
+
+    // ラベルが見つかった場合は、その左端のすぐ隣（余白 0.03インチ）にピタッと揃える
+    const badgeX = matchedLabel
+      ? matchedLabel.leftX - diaInch - 0.03
+      : toSlideX(bg.cx) - diaInch / 2;
+
+    const badgeY = matchedLabel
+      ? matchedLabel.centerY - diaInch / 2
+      : rawCenterY - diaInch / 2;
+
     slide.addText(bg.text, {
       shape: pptx.ShapeType.ellipse,
-      x: toSlideX(bg.cx) - diaInch / 2,
-      y: toSlideY(bg.cy) - diaInch / 2,
+      x: badgeX,
+      y: badgeY,
       w: diaInch,
       h: diaInch,
       fill: { color: bg.fill },
       line: { color: bg.fill, width: 0.5 },
-      fontSize: Math.max(6, Math.round(diaInch * 72 * 0.6)),
+      fontSize: Math.max(5.5, Math.round(diaInch * 72 * 0.58)),
       bold: true,
       color: "FFFFFF",
       align: "center",

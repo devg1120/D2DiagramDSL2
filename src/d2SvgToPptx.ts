@@ -13,7 +13,8 @@ type ParsedBox = {
     | "can"
     | "hexagon"
     | "parallelogram"
-    | "cloud";
+    | "cloud"
+    | "foldedCorner";
   fill: string;
   stroke: string;
   strokeWidth: number;
@@ -40,6 +41,7 @@ type ParsedArrow = {
   stroke: string;
   strokeWidth: number;
   dashed: boolean;
+  hasEndArrow: boolean;
 };
 
 type PathCommand =
@@ -80,25 +82,72 @@ function getAccumulatedTranslate(el: Element | null, rootSvg: Element): { tx: nu
 
 function parseSvgPathCommands(d: string): PathCommand[] {
   const commands: PathCommand[] = [];
-  const tokens = d.match(/[MLCmlc][^MLCmlc]*/g);
+  const tokens = d.match(/[MLCHVmlchv][^MLCHVmlchvZz]*/g);
   if (!tokens) return commands;
+
+  let curX = 0;
+  let curY = 0;
 
   for (const token of tokens) {
     const cmd = token[0];
     const nums = token
       .slice(1)
       .trim()
-      .match(/-?\d+(?:\.\d+)?/g)
+      .match(/-?\d+(?:\.\d+)?(?:e[-+]?\d+)?/gi)
       ?.map(Number);
-    if (!nums) continue;
+    if (!nums || nums.length === 0) continue;
 
-    if ((cmd === "M" || cmd === "m") && nums.length >= 2) {
-      commands.push({ type: "M", x: nums[0], y: nums[1] });
-    } else if ((cmd === "L" || cmd === "l") && nums.length >= 2) {
-      for (let i = 0; i + 1 < nums.length; i += 2) {
-        commands.push({ type: "L", x: nums[i], y: nums[i + 1] });
+    if (cmd === "M" && nums.length >= 2) {
+      curX = nums[0];
+      curY = nums[1];
+      commands.push({ type: "M", x: curX, y: curY });
+      for (let i = 2; i + 1 < nums.length; i += 2) {
+        curX = nums[i];
+        curY = nums[i + 1];
+        commands.push({ type: "L", x: curX, y: curY });
       }
-    } else if ((cmd === "C" || cmd === "c") && nums.length >= 6) {
+    } else if (cmd === "m" && nums.length >= 2) {
+      curX += nums[0];
+      curY += nums[1];
+      commands.push({ type: "M", x: curX, y: curY });
+      for (let i = 2; i + 1 < nums.length; i += 2) {
+        curX += nums[i];
+        curY += nums[i + 1];
+        commands.push({ type: "L", x: curX, y: curY });
+      }
+    } else if (cmd === "L" && nums.length >= 2) {
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        curX = nums[i];
+        curY = nums[i + 1];
+        commands.push({ type: "L", x: curX, y: curY });
+      }
+    } else if (cmd === "l" && nums.length >= 2) {
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        curX += nums[i];
+        curY += nums[i + 1];
+        commands.push({ type: "L", x: curX, y: curY });
+      }
+    } else if (cmd === "H") {
+      for (const n of nums) {
+        curX = n;
+        commands.push({ type: "L", x: curX, y: curY });
+      }
+    } else if (cmd === "h") {
+      for (const n of nums) {
+        curX += n;
+        commands.push({ type: "L", x: curX, y: curY });
+      }
+    } else if (cmd === "V") {
+      for (const n of nums) {
+        curY = n;
+        commands.push({ type: "L", x: curX, y: curY });
+      }
+    } else if (cmd === "v") {
+      for (const n of nums) {
+        curY += n;
+        commands.push({ type: "L", x: curX, y: curY });
+      }
+    } else if (cmd === "C" && nums.length >= 6) {
       for (let i = 0; i + 5 < nums.length; i += 6) {
         commands.push({
           type: "C",
@@ -109,11 +158,32 @@ function parseSvgPathCommands(d: string): PathCommand[] {
           x: nums[i + 4],
           y: nums[i + 5],
         });
+        curX = nums[i + 4];
+        curY = nums[i + 5];
+      }
+    } else if (cmd === "c" && nums.length >= 6) {
+      for (let i = 0; i + 5 < nums.length; i += 6) {
+        const x1 = curX + nums[i];
+        const y1 = curY + nums[i + 1];
+        const x2 = curX + nums[i + 2];
+        const y2 = curY + nums[i + 3];
+        curX += nums[i + 4];
+        curY += nums[i + 5];
+        commands.push({
+          type: "C",
+          x1,
+          y1,
+          x2,
+          y2,
+          x: curX,
+          y: curY,
+        });
       }
     }
   }
   return commands;
 }
+
 function fitFontSizeToBox(
   text: string,
   boxWInch: number,
@@ -295,18 +365,30 @@ export async function buildEditableD2PptxBlob(
         w = Math.max(...xs) - x;
         h = Math.max(...ys) - y;
         if (pts.length === 4) shapeType = "diamond";
+        else if (pts.length === 5) shapeType = "foldedCorner";
         else if (pts.length === 6) shapeType = "hexagon";
         else shapeType = "rect";
       }
     } else if (tag === "path") {
       if (el.closest(".connection")) continue;
 
-      const rawFill = resolveSvgPaint(el, "fill", svgEl);
-      if (!rawFill || rawFill === "none" || rawFill === "transparent") continue;
 
       const d = el.getAttribute("d") ?? "";
       const commands = parseSvgPathCommands(d);
-      if (commands.length < 3) continue;
+      if (commands.length < 2) continue;
+
+      const firstCmd = commands[0];
+      const lastCmd = commands[commands.length - 1];
+      const isClosedPath =
+        /[Zz]\s*$/.test(d.trim()) ||
+        (Math.hypot(firstCmd.x - lastCmd.x, firstCmd.y - lastCmd.y) < 2);
+
+      const rawFill = resolveSvgPaint(el, "fill", svgEl);
+      if ((!rawFill || rawFill === "none" || rawFill === "transparent") && !isClosedPath) {
+        continue;
+      }
+
+
 
       const allX: number[] = [];
       const allY: number[] = [];
@@ -342,11 +424,17 @@ export async function buildEditableD2PptxBlob(
         shapeType = "diamond";
       } else if (className.includes("cloud") || (curveCommands.length >= 6 && lineCommands.length <= 1)) {
         shapeType = "cloud";
+
+
       } else if (!hasCurves && (lineCommands.length === 3 || lineCommands.length === 4)) {
-        shapeType = "parallelogram";
-      } else if (!hasCurves && (lineCommands.length === 5 || lineCommands.length === 6)) {
+        const totalVertices = commands.filter((c) => c.type === "M" || c.type === "L").length;
+        shapeType = totalVertices === 5 ? "foldedCorner" : "parallelogram";
+      } else if (!hasCurves && lineCommands.length === 5) {
+        shapeType = "foldedCorner";
+      } else if (!hasCurves && lineCommands.length === 6) {
         shapeType = "hexagon";
       } else {
+
         shapeType = "rect";
       }
     }
@@ -376,7 +464,7 @@ export async function buildEditableD2PptxBlob(
 
     const isConnectionLabel =
       Boolean(el.closest(".connection")) ||
-      className.includes("label") ||
+      //className.includes("label") ||
       className.includes("fill-N7") ||
       (h < 26 && Number(el.getAttribute("rx") ?? 0) <= 2);
 
@@ -547,9 +635,12 @@ export async function buildEditableD2PptxBlob(
   }
 
   // 4. 矢印パス（fill="none"）の抽出
-  const allPaths = Array.from(svgEl.querySelectorAll("path"));
+ const allPaths = Array.from(svgEl.querySelectorAll("path"));
   for (const pathEl of allPaths) {
     if (pathEl.closest("defs, marker, symbol, clipPath")) continue;
+    // コネクタ（.connection）以外のパス（ノートの折り返し線や図形パーツ）は矢印として描画しない
+    if (!pathEl.closest(".connection")) continue;
+
 
     const fill = getSvgProp(pathEl, "fill");
     const stroke =
@@ -560,14 +651,54 @@ export async function buildEditableD2PptxBlob(
     if ((fill && fill !== "none" && fill !== "transparent") || !stroke || stroke === "none") continue;
 
     const d = pathEl.getAttribute("d") ?? "";
-    const commands = parseSvgPathCommands(d);
-    if (commands.length < 2) continue;
+
+    const rawCommands = parseSvgPathCommands(d);
+    if (rawCommands.length < 2) continue;
+
+    // 親<g>の transform="translate(tx, ty)" をパス座標にも合算する
+    const { tx, ty } = getAccumulatedTranslate(pathEl, svgEl);
+    const commands: PathCommand[] = rawCommands.map((cmd) => {
+      if (cmd.type === "C") {
+        return {
+          type: "C",
+          x1: cmd.x1 + tx,
+          y1: cmd.y1 + ty,
+          x2: cmd.x2 + tx,
+          y2: cmd.y2 + ty,
+          x: cmd.x + tx,
+          y: cmd.y + ty,
+        };
+      }
+      return { type: cmd.type, x: cmd.x + tx, y: cmd.y + ty };
+    });
 
     const pts = commands.map((c) => ({ x: c.x, y: c.y }));
-    const spanX = Math.max(...pts.map((p) => p.x)) - Math.min(...pts.map((p) => p.x));
-    const spanY = Math.max(...pts.map((p) => p.y)) - Math.min(...pts.map((p) => p.y));
-    if (spanX < 25 && spanY < 25) continue;
+    const minPx = Math.min(...pts.map((p) => p.x));
+    const maxPx = Math.max(...pts.map((p) => p.x));
+    const minPy = Math.min(...pts.map((p) => p.y));
+    const maxPy = Math.max(...pts.map((p) => p.y));
+    const spanX = maxPx - minPx;
+    const spanY = maxPy - minPy;
 
+    // 1. 極小のアイコン・装飾パス（縦横ともに 35px 未満）を除外
+    if (spanX < 35 && spanY < 35) continue;
+
+    // 2. すでに抽出したボックス（Init / Repeat ノート等）の内部に収まっている折り返し線を除外
+    const isInsideBoxDecoration = boxes.some(
+      (b) =>
+        !b.isContainer &&
+        minPx >= b.x - 4 &&
+        maxPx <= b.x + b.w + 4 &&
+        minPy >= b.y - 4 &&
+        maxPy <= b.y + b.h + 4
+    );
+    if (isInsideBoxDecoration) continue;
+
+    //const pts = commands.map((c) => ({ x: c.x, y: c.y }));
+    //const spanX = Math.max(...pts.map((p) => p.x)) - Math.min(...pts.map((p) => p.x));
+    //const spanY = Math.max(...pts.map((p) => p.y)) - Math.min(...pts.map((p) => p.y));
+    //if (spanX < 25 && spanY < 25) continue;
+/*
     const dash =
       getSvgProp(pathEl, "stroke-dasharray") ??
       getSvgProp(pathEl.parentElement, "stroke-dasharray");
@@ -576,12 +707,49 @@ export async function buildEditableD2PptxBlob(
       getSvgProp(pathEl.parentElement, "stroke-width") ??
       "1.5";
 
+
     arrows.push({
       commands,
       stroke: toPptxHex(stroke, "64748B"),
       strokeWidth: Number(width) || 1.5,
       dashed: Boolean(dash),
     });
+
+*/
+    const dash =
+      getSvgProp(pathEl, "stroke-dasharray") ??
+      getSvgProp(pathEl.parentElement, "stroke-dasharray");
+    const width =
+      getSvgProp(pathEl, "stroke-width") ??
+      getSvgProp(pathEl.parentElement, "stroke-width") ??
+      "1.5";
+
+    // SVGの marker-end 属性から終点矢印の有無を判定（シーケンス図の縦ライフラインは marker-end が無い）
+    const markerEnd =
+      getSvgProp(pathEl, "marker-end") ??
+      getSvgProp(pathEl.parentElement, "marker-end");
+    const p0 = commands[0];
+    const pLast = commands[commands.length - 1];
+    const isVerticalLifeline =
+      Boolean(dash) && Math.abs(p0.x - pLast.x) < 2 && Math.abs(pLast.y - p0.y) >= 120;
+
+    const hasEndArrow =
+      markerEnd && markerEnd !== "none"
+        ? true
+        : markerEnd === "none"
+          ? false
+          : !isVerticalLifeline;
+
+    arrows.push({
+      commands,
+      stroke: toPptxHex(stroke, "64748B"),
+      strokeWidth: Number(width) || 1.5,
+      dashed: Boolean(dash),
+      hasEndArrow, // 追加
+    });
+
+
+
   }
   // 5. PowerPoint スライド生成
   const pptx = new PptxGenJS();
@@ -612,6 +780,7 @@ export async function buildEditableD2PptxBlob(
       hexagon: pptx.ShapeType.hexagon,
       parallelogram: pptx.ShapeType.parallelogram,
       cloud: pptx.ShapeType.cloud,
+      foldedCorner: pptx.ShapeType.foldedCorner,
     };
 
     const slideW = b.w * scale;
@@ -696,9 +865,25 @@ export async function buildEditableD2PptxBlob(
         color: a.stroke,
         width: Math.max(1, a.strokeWidth),
         dashType: a.dashed ? "dash" : "solid",
+        endArrowType: a.hasEndArrow ? "triangle" : "none", // a.dashed ではなく a.hasEndArrow で判定
+      },
+    });
+
+/*
+    slide.addShape(pptx.ShapeType.custGeom, {
+      x: minX,
+      y: minY,
+      w: boxW,
+      h: boxH,
+      points: custPoints,
+      line: {
+        color: a.stroke,
+        width: Math.max(1, a.strokeWidth),
+        dashType: a.dashed ? "dash" : "solid",
         endArrowType: a.dashed ? "none" : "triangle",
       },
     });
+*/
   }
 
   // すべての図形（boxes）の最も高い位置（最小Y座標）を取得
@@ -750,9 +935,116 @@ export async function buildEditableD2PptxBlob(
       textAlign = "right";
     }
 
+
     const boxY = isDiagramTitle
       ? 0.25
       : toSlideY(lbl.y) - estH / 2 - (lbl.hasWhiteBg ? 0 : 0.04);
+
+    // シーケンス図のノート（Init / Repeat 等）：
+    // 白背景エッジラベルでも図全体タイトルでもなく、かつ下にライフライン（縦線）が通っている独立ラベルは
+
+
+    // シーケンス図のノート（Init / Repeat 等）：
+    // ライフライン（縦の破線）の真上にある独立ラベルをメモ用紙シェイプ（foldedCorner）として描画する
+
+
+    // シーケンス図のノート（Init / Repeat 等）：
+    // 1) シーケンス図であること（丸数字バッジ badges が存在し、矢印ラベルではない !lbl.inConnection）
+    // 2) アクター（上部の箱）の下端から伸びる「長い垂直のライフライン破線（高さ 120px 以上）」の真上にあること
+    const isSequenceNote =
+      !isDiagramTitle &&
+      badges.length > 0 &&
+      arrows.some((a) => {
+        if (!a.dashed || a.commands.length < 2) return false;
+        const p0 = a.commands[0];
+        const p1 = a.commands[a.commands.length - 1];
+        const isVertical = Math.abs(p0.x - p1.x) < 2;
+        const lineSpanY = Math.abs(p1.y - p0.y);
+        const onLifelineX = Math.abs(toSlideX(p0.x) - (boxX + estW / 2)) < 0.35;
+        return isVertical && lineSpanY >= 120 && onLifelineX;
+      });
+
+    if (isSequenceNote) {
+      const noteW = Math.max(estW + 0.3, 0.74);
+      const noteH = Math.max(estH + 0.18, 0.36);
+      const noteX = boxX + estW / 2 - noteW / 2;
+      const noteY = boxY + estH / 2 - noteH / 2;
+      // 右上の折れ目サイズ（インチ）
+      const fold = Math.min(0.11, noteW * 0.22, noteH * 0.32);
+
+      // 1. 右上が切り欠かれた5角形のメモ用紙本体（白塗りつぶし＋青枠線）
+      slide.addShape(pptx.ShapeType.custGeom, {
+        x: noteX,
+        y: noteY,
+        w: noteW,
+        h: noteH,
+        fill: { color: "FFFFFF" },
+        line: { color: "0D32B2", width: 1.5 },
+        points: [
+          { x: 0, y: 0, moveTo: true },
+          { x: noteW - fold, y: 0 },
+          { x: noteW, y: fold },
+          { x: noteW, y: noteH },
+          { x: 0, y: noteH },
+          { x: 0, y: 0 },
+        ],
+      });
+
+      // 2. 右上の折り返し三角形（薄い青グレー塗りつぶし＋青枠線）
+      slide.addShape(pptx.ShapeType.custGeom, {
+        x: noteX + noteW - fold,
+        y: noteY,
+        w: fold,
+        h: fold,
+        fill: { color: "EFF6FF" },
+        line: { color: "0D32B2", width: 1.5 },
+        points: [
+          { x: 0, y: 0, moveTo: true },
+          { x: 0, y: fold },
+          { x: fold, y: fold },
+          { x: 0, y: 0 },
+        ],
+      });
+
+      // 3. 中央のテキスト（Init / Repeat）
+      slide.addText(lbl.text, {
+        x: noteX,
+        y: noteY,
+        w: noteW,
+        h: noteH,
+        fontSize: finalFontSize,
+        bold: lbl.bold,
+        color: lbl.color,
+        align: "center",
+        valign: "middle",
+        margin: 0,
+      });
+      continue;
+    }
+
+/*
+    if (isSequenceNote) {
+      const noteW = Math.max(estW + 0.28, 0.72);
+      const noteH = Math.max(estH + 0.18, 0.36);
+      slide.addText(lbl.text, {
+        shape: pptx.ShapeType.foldedCorner,
+        x: boxX + estW / 2 - noteW / 2,
+        y: boxY + estH / 2 - noteH / 2,
+        w: noteW,
+        h: noteH,
+        fill: { color: "FFFFFF" },
+        line: { color: "0D32B2", width: 1.5 },
+        fontSize: finalFontSize,
+        bold: lbl.bold,
+        color: lbl.color,
+        align: "center",
+        valign: "middle",
+        margin: 0,
+      });
+      continue;
+    }
+*/
+
 
     if (!isDiagramTitle) {
       placedLabels.push({
@@ -776,6 +1068,24 @@ export async function buildEditableD2PptxBlob(
       fit: "resize",
       wrap: false,
     });
+
+/*
+    slide.addText(lbl.text, {
+      x: boxX,
+      y: boxY,
+      w: estW,
+      h: estH,
+      fontSize: isDiagramTitle ? Math.max(12, finalFontSize) : finalFontSize,
+      bold: isDiagramTitle ? true : lbl.bold,
+      color: lbl.color,
+      fill: lbl.hasWhiteBg ? { color: "FFFFFF" } : undefined,
+      align: textAlign,
+      valign: "middle",
+      margin: 0,
+      fit: "resize",
+      wrap: false,
+    });
+*/
   }
 
   // シーケンス図の丸数字バッジ（青い円＋白数字）を、同じ高さにあるラベルのすぐ左隣に配置
