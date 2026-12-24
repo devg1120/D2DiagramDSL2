@@ -2096,79 +2096,103 @@ export async function buildEditableD2PptxBlob(
 
     if (w >= svgW * 0.98 && h >= svgH * 0.98) continue;
 
-    // 1. シーケンス図の連番バッジ（直径 14〜38px 程度の塗りつぶし円）を専用配列に確保
-    //if ((tag === "circle" || tag === "ellipse") && w >= 14 && w <= 38 && Math.abs(w - h) < 3) {
-    if ((tag === "circle" || tag === "ellipse") && w >= 18 && w <= 38 && Math.abs(w - h) < 3) {
-      const rawFill = resolveSvgPaint(el, "fill", svgEl);
-      if (rawFill && rawFill !== "none" && rawFill !== "transparent" && rawFill !== "#ffffff" && rawFill !== "white") {
-        badges.push({
-          cx: x + w / 2,
-          cy: y + h / 2,
-          r: w / 2,
-          fill: toPptxHex(rawFill, "0D32B2"),
-          text: "",
-          textColor: "FFFFFF",
-        });
-        continue;
+    if (tag === "circle" || tag === "ellipse") {
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      const r = w / 2;
+      const isJunction =
+        el.classList.contains("connection-junction") ||
+        Boolean(el.closest(".connection"));
+
+      // 1. D2のコネクタ接点（connection-junction）または極小の装飾ドット
+      if (isJunction || (w >= 3 && w <= 20 && Math.abs(w - h) < 2)) {
+        const rawFill = resolveSvgPaint(el, "fill", svgEl);
+        const rawStroke = resolveSvgPaint(el, "stroke", svgEl);
+        if (
+          (rawFill && rawFill !== "none" && rawFill !== "transparent") ||
+          (rawStroke && rawStroke !== "none" && rawStroke !== "transparent")
+        ) {
+          const fillHex =
+            rawFill && rawFill !== "none" && rawFill !== "transparent"
+              ? toPptxHex(rawFill, "FFFFFF")
+              : toPptxHex(rawStroke, "64748B");
+          const strokeHex =
+            rawStroke && rawStroke !== "none" && rawStroke !== "transparent"
+              ? toPptxHex(rawStroke, fillHex)
+              : fillHex;
+
+          dots.push({
+            cx,
+            cy,
+            r: Math.max(3, r),
+            fill: fillHex,
+            stroke: strokeHex,
+            strokeWidth: Number(getSvgProp(el, "stroke-width") ?? 1.5),
+          });
+          continue;
+        }
       }
+
+      // 2. シーケンス図の連番バッジ（円の中心付近に1〜2桁の数字<text>が存在する場合のみ）
+      const hasNumberInside = Array.from(svgEl.querySelectorAll("text")).some((t) => {
+        const txt = t.textContent?.trim() ?? "";
+        if (!/^\d{1,2}$/.test(txt)) return false;
+        const { tx: ttx, ty: tty } = getAccumulatedTranslate(t, svgEl);
+        const txPos = Number(t.getAttribute("x") ?? 0) + ttx;
+        const tyPos = Number(t.getAttribute("y") ?? 0) + tty;
+        return Math.hypot(cx - txPos, cy - tyPos) <= r + 6;
+      });
+
+      if (hasNumberInside && Math.abs(w - h) < 3) {
+        const rawFill = resolveSvgPaint(el, "fill", svgEl);
+        if (rawFill && rawFill !== "none" && rawFill !== "transparent") {
+          badges.push({
+            cx,
+            cy,
+            r,
+            fill: toPptxHex(rawFill, "0D32B2"),
+            text: "",
+            textColor: "FFFFFF",
+          });
+          continue;
+        }
+      }
+      // 3. 上記以外はサイズに関わらず通常の円ノード（shape: circle）として boxes へ進む
     }
 
-    // 2. 矢印の始点・終点にある小さな丸ドット（白抜き丸・塗りつぶし丸を含む、直径 3〜14px 未満）
-    //if ((tag === "circle" || tag === "ellipse") && w >= 3 && w < 14 && Math.abs(w - h) < 2) {
-    if ((tag === "circle" || tag === "ellipse") && w >= 3 && w < 18 && Math.abs(w - h) < 2) {
-      const rawFill = resolveSvgPaint(el, "fill", svgEl);
-      const rawStroke = resolveSvgPaint(el, "stroke", svgEl);
-      if (
-        (rawFill && rawFill !== "none" && rawFill !== "transparent") ||
-        (rawStroke && rawStroke !== "none" && rawStroke !== "transparent")
-      ) {
-        const fillHex =
-          rawFill && rawFill !== "none" && rawFill !== "transparent"
-            ? toPptxHex(rawFill, "FFFFFF")
-            : toPptxHex(rawStroke, "64748B");
-        const strokeHex =
-          rawStroke && rawStroke !== "none" && rawStroke !== "transparent"
-            ? toPptxHex(rawStroke, fillHex)
-            : fillHex;
 
-        dots.push({
-          cx: x + w / 2,
-          cy: y + h / 2,
-          r: Math.max(3, w / 2),
-          fill: fillHex,
-          stroke: strokeHex,
-          strokeWidth: Number(getSvgProp(el, "stroke-width") ?? 1.5),
-        });
-        continue;
-      }
-    }
+    const rawStroke = resolveSvgPaint(el, "stroke", svgEl);
+    const hasVisibleStroke = Boolean(rawStroke && rawStroke !== "none" && rawStroke !== "transparent");
+    const rxVal = Number(el.getAttribute("rx") ?? 0);
 
-
-
+    // コネクタ上のピル型バッジ（例: "verify" のような青枠＋角丸の小さな矩形）を判定
+    const isPillBadge =
+      tag === "rect" &&
+      hasVisibleStroke &&
+      rxVal >= 4 &&
+      w >= 20 &&
+      h >= 14;
 
     const isConnectionLabel =
-      Boolean(el.closest(".connection")) ||
-      //className.includes("label") ||
-      className.includes("fill-N7") ||
-      (h < 26 && Number(el.getAttribute("rx") ?? 0) <= 2);
-/*
-    if (isConnectionLabel || w < 42 || h < 34) {
-      if (w >= 8 && h >= 8) {
-        labelBgCenters.push({ cx: x + w / 2, cy: y + h / 2 });
-      }
-      continue;
-    }
-*/
+      !isPillBadge &&
+      (Boolean(el.closest(".connection")) ||
+        className.includes("fill-N7") ||
+        (h < 26 && rxVal <= 2));
+
     // シーケンス図のアクティベーションベルト（ライフライン上の縦長バー：幅 6〜28px, 高さ 36px 以上）を判定
     const isActivationBelt =
       tag === "rect" && !isConnectionLabel && w >= 6 && w <= 28 && h >= 36;
 
-    if (!isActivationBelt && (isConnectionLabel || w < 42 || h < 34)) {
+    if (!isActivationBelt && !isPillBadge && (isConnectionLabel || w < 42 || h < 34)) {
       if (w >= 8 && h >= 8) {
         labelBgCenters.push({ cx: x + w / 2, cy: y + h / 2 });
       }
       continue;
     }
+
+
+
+
 
     const isDuplicate = boxes.some(
       (b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2 && Math.abs(b.w - w) < 2 && Math.abs(b.h - h) < 2
@@ -2254,29 +2278,40 @@ export async function buildEditableD2PptxBlob(
     if (!markerAttr || markerAttr === "none") return "none";
     if (/circle|dot|oval/i.test(markerAttr)) return "oval";
 
-    const markerEl = findMarkerElement(markerAttr);
-    if (markerEl) {
-      const markerId = markerEl.getAttribute("id") ?? "";
-      // 1. <circle> / <ellipse> タグ、または ID に circle/dot/oval が含まれる場合
-      if (
-        markerEl.querySelector("circle, ellipse") ||
-        /circle|dot|oval/i.test(markerId)
-      ) {
-        return "oval";
+    const checkNodeIsCircle = (node: Element | null, depth = 0): boolean => {
+      if (!node || depth > 3) return false;
+      const id = node.getAttribute("id") ?? "";
+      if (/circle|dot|oval/i.test(id)) return true;
+      if (node.tagName.toLowerCase() === "circle" || node.tagName.toLowerCase() === "ellipse") return true;
+      if (node.querySelector("circle, ellipse")) return true;
+
+      for (const p of Array.from(node.querySelectorAll("path"))) {
+        const d = p.getAttribute("d") ?? "";
+        if (/[CcSsQqTtAa]/.test(d)) return true;
+      }
+      if (node.tagName.toLowerCase() === "path") {
+        const d = node.getAttribute("d") ?? "";
+        if (/[CcSsQqTtAa]/.test(d)) return true;
       }
 
-      // 2. <path> に曲線コマンド（C, S, Q, T, A）が1つでも含まれていれば丸マーカーと判定（Zの有無を問わない）
-      const paths = Array.from(markerEl.querySelectorAll("path"));
-      for (const p of paths) {
-        const d = p.getAttribute("d") ?? "";
-        if (/[CcSsQqTtAa]/.test(d)) {
-          return "oval";
+      for (const u of Array.from(node.querySelectorAll("use"))) {
+        const href = u.getAttribute("href") ?? u.getAttribute("xlink:href") ?? "";
+        if (href.startsWith("#")) {
+          const refEl = doc.getElementById(href.slice(1)) ?? svgEl.querySelector(`[id="${href.slice(1)}"]`);
+          if (checkNodeIsCircle(refEl, depth + 1)) return true;
         }
       }
+      return false;
+    };
+
+    const markerEl = findMarkerElement(markerAttr);
+    if (checkNodeIsCircle(markerEl)) {
+      return "oval";
     }
 
     return "triangle";
   };
+
 
 
   // 3. 座標判定：バッジ数字・箱の内部テキスト・独立ラベルへ振り分け
@@ -2324,12 +2359,12 @@ export async function buildEditableD2PptxBlob(
       continue;
     }
 
-
     const isNearLabelBg =
       !targetBox &&
       labelBgCenters.some((bg) => Math.hypot(bg.cx - rt.x, bg.cy - rt.y) < 12);
 
-    if (rt.inConnection || isNearLabelBg) {
+    // targetBox（ピル型バッジを含む）が存在する場合は、箱の内部テキストとして扱う
+    if (!targetBox && (rt.inConnection || isNearLabelBg)) {
       floatingLabels.push({
         x: rt.x,
         y: rt.y,
@@ -2342,6 +2377,7 @@ export async function buildEditableD2PptxBlob(
       });
       continue;
     }
+
 
     if (targetBox) {
       if (!targetBox.text) {
@@ -2415,7 +2451,8 @@ export async function buildEditableD2PptxBlob(
     const spanY = maxPy - minPy;
 
     // 1. 極小のアイコン・装飾パス（縦横ともに 35px 未満）を除外
-    if (spanX < 35 && spanY < 35) continue;
+    //if (spanX < 35 && spanY < 35) continue;
+    if (spanX < 8 && spanY < 8) continue;
 
     // 2. すでに抽出したボックス（Init / Repeat ノート等）の内部に収まっている折り返し線を除外
     const isInsideBoxDecoration = boxes.some(
@@ -2449,33 +2486,39 @@ export async function buildEditableD2PptxBlob(
     const isVerticalLifeline =
       Boolean(dash) && Math.abs(p0.x - pLast.x) < 2 && Math.abs(pLast.y - p0.y) >= 120;
 
-    // マーカーが丸（白丸・塗りつぶし丸）なら dots に円シェイプを追加して true を返す
-    // マーカーが丸（白丸・塗りつぶし丸）なら dots に円シェイプを追加して true を返す
     const tryAddMarkerCircle = (markerAttr: string | null, pt: { x: number; y: number }): boolean => {
       if (resolveMarkerTipType(markerAttr) !== "oval") return false;
 
       const markerEl = findMarkerElement(markerAttr);
-      const shapeEl = markerEl?.querySelector("circle, ellipse, path") ?? null;
+      let shapeEl: Element | null = markerEl?.querySelector("circle, ellipse, path") ?? null;
+
+      if (!shapeEl && markerEl) {
+        const useEl = markerEl.querySelector("use");
+        const href = useEl?.getAttribute("href") ?? useEl?.getAttribute("xlink:href") ?? "";
+        if (href.startsWith("#")) {
+          shapeEl = doc.getElementById(href.slice(1)) ?? svgEl.querySelector(`[id="${href.slice(1)}"]`);
+        }
+      }
+
       const rawFill = shapeEl ? resolveSvgPaint(shapeEl, "fill", svgEl) : null;
       const rawStroke = shapeEl ? resolveSvgPaint(shapeEl, "stroke", svgEl) : null;
       const shapeClass = shapeEl?.getAttribute("class") ?? "";
 
-      // D2の白丸は fill="#ffffff" / "white" / "none" または背景クラス（fill-N7等）になる
-      const isHollow =
+      const fillHexCandidate = rawFill ? toPptxHex(rawFill, "FFFFFF") : "FFFFFF";
+      const isLightOrHollow =
         !rawFill ||
         rawFill === "none" ||
         rawFill === "transparent" ||
-        rawFill.toLowerCase() === "#fff" ||
-        rawFill.toLowerCase() === "#ffffff" ||
-        rawFill.toLowerCase() === "white" ||
-        shapeClass.includes("fill-N7");
+        shapeClass.includes("fill-N7") ||
+        shapeClass.includes("fill-N6") ||
+        ["FFFFFF", "F7F8FA", "F8FAFC", "F1F5F9"].includes(fillHexCandidate);
 
       if (!dots.some((d) => Math.hypot(d.cx - pt.x, d.cy - pt.y) < 5)) {
         dots.push({
           cx: pt.x,
           cy: pt.y,
           r: 4.5,
-          fill: isHollow ? "FFFFFF" : toPptxHex(rawFill, strokeHex),
+          fill: isLightOrHollow ? "FFFFFF" : fillHexCandidate,
           stroke: rawStroke && rawStroke !== "none" ? toPptxHex(rawStroke, strokeHex) : strokeHex,
           strokeWidth: Math.max(1.5, strokeW),
         });
@@ -2546,6 +2589,42 @@ export async function buildEditableD2PptxBlob(
       }
       if (allPts.length < 2) continue;
 
+      // スライドの縮尺(scale)に合わせて線幅を調整し、矢印頭(▲)が巨大化するのを防ぐ
+      const scaledLineWidth = Math.min(1.6, Math.max(0.85, a.strokeWidth * scale * 0.9));
+
+      // 1. 2点のみの単純直線（M -> L）の場合は標準の line シェイプを使用
+      const isSimpleLine =
+        a.commands.length === 2 &&
+        a.commands[0].type === "M" &&
+        a.commands[1].type === "L";
+
+      if (isSimpleLine) {
+        const x1 = toSlideX(a.commands[0].x);
+        const y1 = toSlideY(a.commands[0].y);
+        const x2 = toSlideX(a.commands[1].x);
+        const y2 = toSlideY(a.commands[1].y);
+
+        slide.addShape(pptx.ShapeType.line, {
+          x: Math.min(x1, x2),
+          y: Math.min(y1, y2),
+          w: Math.abs(x2 - x1),
+          h: Math.abs(y2 - y1),
+          flipH: x2 < x1,
+          flipV: y2 < y1,
+          line: {
+            color: a.stroke,
+            width: scaledLineWidth,
+            dashType: a.dashed ? "dash" : "solid",
+            beginArrowType: a.startTip,
+            beginArrowSize: "sm",
+            endArrowType: a.endTip,
+            endArrowSize: "sm",
+          },
+        });
+        continue;
+      }
+
+      // 2. 折れ線・曲線（3点以上）は custGeom で描画
       const minX = Math.min(...allPts.map((p) => p.x));
       const minY = Math.min(...allPts.map((p) => p.y));
       const maxX = Math.max(...allPts.map((p) => p.x));
@@ -2582,24 +2661,25 @@ export async function buildEditableD2PptxBlob(
         }
       }
 
-
       slide.addShape(pptx.ShapeType.custGeom, {
         x: minX,
         y: minY,
-        w: Math.max(0.05, boxW), // 極小幅での矢印潰れ防止
-        h: Math.max(0.05, boxH),
+        w: boxW,
+        h: boxH,
         points: custPoints,
         line: {
           color: a.stroke,
-          width: Math.max(1, a.strokeWidth),
+          width: scaledLineWidth,
           dashType: a.dashed ? "dash" : "solid",
-          beginArrowType: a.startTip, // 修正: a.hasStartOval -> a.startTip
-          endArrowType: a.endTip,     // 修正: a.hasEndArrow -> a.endTip
+          beginArrowType: a.startTip,
+          beginArrowSize: "sm",
+          endArrowType: a.endTip,
+          endArrowSize: "sm",
         },
       });
-
     }
   };
+
 
   // 1. まずシーケンス図の縦ライフライン（破線）だけを最背面に描画（ベルトで上から隠せるようにする）
   //const lifelineArrows = arrows.filter((a) => a.dashed && !a.hasEndArrow);
@@ -2629,9 +2709,11 @@ export async function buildEditableD2PptxBlob(
     const slideH = b.h * scale;
     const adjustedFontSize = fitFontSizeToBox(b.text, slideW, slideH, b.fontSize);
 
+    const isPillShape = b.shapeType === "roundRect" && b.h < 34;
+
     slide.addText(b.text, {
       shape: shapeMap[b.shapeType],
-      rectRadius: b.shapeType === "roundRect" ? 0.05 : undefined,
+      rectRadius: isPillShape ? 0.5 : b.shapeType === "roundRect" ? 0.05 : undefined,
       x: toSlideX(b.x),
       y: toSlideY(b.y),
       w: slideW,
@@ -2646,6 +2728,7 @@ export async function buildEditableD2PptxBlob(
       valign: "middle",
       margin: 0,
     });
+
   }
 
   // 3. 最後に通常の矢印（横向き矢印やフロー矢印）を最前面に描画

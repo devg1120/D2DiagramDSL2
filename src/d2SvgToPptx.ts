@@ -159,6 +159,22 @@ function parseSvgPathCommands(d: string): PathCommand[] {
         curY += n;
         commands.push({ type: "L", x: curX, y: curY });
       }
+
+
+
+    } else if (cmd === "S" && nums.length >= 4) {
+      for (let i = 0; i + 3 < nums.length; i += 4) {
+        curX = nums[i + 2];
+        curY = nums[i + 3];
+        commands.push({ type: "L", x: curX, y: curY });
+      }
+    } else if (cmd === "s" && nums.length >= 4) {
+      for (let i = 0; i + 3 < nums.length; i += 4) {
+        curX += nums[i + 2];
+        curY += nums[i + 3];
+        commands.push({ type: "L", x: curX, y: curY });
+      }
+
     } else if (cmd === "C" && nums.length >= 6) {
       for (let i = 0; i + 5 < nums.length; i += 6) {
         commands.push({
@@ -559,29 +575,38 @@ export async function buildEditableD2PptxBlob(
     }
 
 
+    const rawStroke = resolveSvgPaint(el, "stroke", svgEl);
+    const hasVisibleStroke = Boolean(rawStroke && rawStroke !== "none" && rawStroke !== "transparent");
+    const rxVal = Number(el.getAttribute("rx") ?? 0);
+
+    // コネクタ上のピル型バッジ（例: "verify" のような青枠＋角丸の小さな矩形）を判定
+    const isPillBadge =
+      tag === "rect" &&
+      hasVisibleStroke &&
+      rxVal >= 4 &&
+      w >= 20 &&
+      h >= 14;
+
     const isConnectionLabel =
-      Boolean(el.closest(".connection")) ||
-      //className.includes("label") ||
-      className.includes("fill-N7") ||
-      (h < 26 && Number(el.getAttribute("rx") ?? 0) <= 2);
-/*
-    if (isConnectionLabel || w < 42 || h < 34) {
-      if (w >= 8 && h >= 8) {
-        labelBgCenters.push({ cx: x + w / 2, cy: y + h / 2 });
-      }
-      continue;
-    }
-*/
+      !isPillBadge &&
+      (Boolean(el.closest(".connection")) ||
+        className.includes("fill-N7") ||
+        (h < 26 && rxVal <= 2));
+
     // シーケンス図のアクティベーションベルト（ライフライン上の縦長バー：幅 6〜28px, 高さ 36px 以上）を判定
     const isActivationBelt =
       tag === "rect" && !isConnectionLabel && w >= 6 && w <= 28 && h >= 36;
 
-    if (!isActivationBelt && (isConnectionLabel || w < 42 || h < 34)) {
+    if (!isActivationBelt && !isPillBadge && (isConnectionLabel || w < 42 || h < 34)) {
       if (w >= 8 && h >= 8) {
         labelBgCenters.push({ cx: x + w / 2, cy: y + h / 2 });
       }
       continue;
     }
+
+
+
+
 
     const isDuplicate = boxes.some(
       (b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2 && Math.abs(b.w - w) < 2 && Math.abs(b.h - h) < 2
@@ -748,12 +773,12 @@ export async function buildEditableD2PptxBlob(
       continue;
     }
 
-
     const isNearLabelBg =
       !targetBox &&
       labelBgCenters.some((bg) => Math.hypot(bg.cx - rt.x, bg.cy - rt.y) < 12);
 
-    if (rt.inConnection || isNearLabelBg) {
+    // targetBox（ピル型バッジを含む）が存在する場合は、箱の内部テキストとして扱う
+    if (!targetBox && (rt.inConnection || isNearLabelBg)) {
       floatingLabels.push({
         x: rt.x,
         y: rt.y,
@@ -766,6 +791,7 @@ export async function buildEditableD2PptxBlob(
       });
       continue;
     }
+
 
     if (targetBox) {
       if (!targetBox.text) {
@@ -839,7 +865,8 @@ export async function buildEditableD2PptxBlob(
     const spanY = maxPy - minPy;
 
     // 1. 極小のアイコン・装飾パス（縦横ともに 35px 未満）を除外
-    if (spanX < 35 && spanY < 35) continue;
+    //if (spanX < 35 && spanY < 35) continue;
+    if (spanX < 8 && spanY < 8) continue;
 
     // 2. すでに抽出したボックス（Init / Repeat ノート等）の内部に収まっている折り返し線を除外
     const isInsideBoxDecoration = boxes.some(
@@ -976,6 +1003,41 @@ export async function buildEditableD2PptxBlob(
       }
       if (allPts.length < 2) continue;
 
+      // スライドの縮尺(scale)に合わせて線幅を調整し、矢印頭(▲)が巨大化するのを防ぐ
+      const scaledLineWidth = Math.min(1.6, Math.max(0.85, a.strokeWidth * scale * 0.9));
+
+      // 1. 2点のみの単純直線（M -> L）の場合は標準の line シェイプを使用
+      const isSimpleLine =
+        a.commands.length === 2 &&
+        a.commands[0].type === "M" &&
+        a.commands[1].type === "L";
+
+      if (isSimpleLine) {
+        const x1 = toSlideX(a.commands[0].x);
+        const y1 = toSlideY(a.commands[0].y);
+        const x2 = toSlideX(a.commands[1].x);
+        const y2 = toSlideY(a.commands[1].y);
+
+        slide.addShape(pptx.ShapeType.line, {
+          x: Math.min(x1, x2),
+          y: Math.min(y1, y2),
+          w: Math.abs(x2 - x1),
+          h: Math.abs(y2 - y1),
+          flipH: x2 < x1,
+          flipV: y2 < y1,
+          line: {
+            color: a.stroke,
+            width: scaledLineWidth,
+            dashType: a.dashed ? "dash" : "solid",
+            beginArrowType: a.startTip,
+            beginArrowSize: "sm",
+            endArrowType: a.endTip,
+            endArrowSize: "sm",
+          },
+        });
+        continue;
+      }
+      // 2. 折れ線・曲線（3点以上）は custGeom で描画
       const minX = Math.min(...allPts.map((p) => p.x));
       const minY = Math.min(...allPts.map((p) => p.y));
       const maxX = Math.max(...allPts.map((p) => p.x));
@@ -1012,24 +1074,69 @@ export async function buildEditableD2PptxBlob(
         }
       }
 
-
       slide.addShape(pptx.ShapeType.custGeom, {
         x: minX,
         y: minY,
-        w: Math.max(0.05, boxW), // 極小幅での矢印潰れ防止
-        h: Math.max(0.05, boxH),
+        w: boxW,
+        h: boxH,
         points: custPoints,
         line: {
           color: a.stroke,
-          width: Math.max(1, a.strokeWidth),
+          width: scaledLineWidth,
           dashType: a.dashed ? "dash" : "solid",
-          beginArrowType: a.startTip, // 修正: a.hasStartOval -> a.startTip
-          endArrowType: a.endTip,     // 修正: a.hasEndArrow -> a.endTip
+          // pptxviewjs では custGeom 上の endArrowType が描画されないため、下の三角形シェイプで描画する
+          beginArrowType: a.startTip === "triangle" ? "none" : a.startTip,
+          endArrowType: a.endTip === "triangle" ? "none" : a.endTip,
         },
       });
 
+      // 折れ線・曲線の終点・始点に自前の三角形矢尻（▲）を描画するヘルパー
+      // 折れ線・曲線の終点・始点に標準の塗りつぶし三角形（▲）を回転させて描画するヘルパー
+      const addCustomTriangleHead = (
+        tipPt: { x: number; y: number },
+        prevPt: { x: number; y: number }
+      ) => {
+        const dx = tipPt.x - prevPt.x;
+        const dy = tipPt.y - prevPt.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-5) return;
+
+        const ux = dx / len;
+        const uy = dy / len;
+
+        // 三角形の幅・高さ（インチ）
+        const triW = 0.085;
+        const triH = 0.095;
+
+        // 三角形の中心座標（先端 tipPt から進行方向の逆へ triH / 2 だけ戻した位置）
+        const cx = tipPt.x - ux * (triH / 2);
+        const cy = tipPt.y - uy * (triH / 2);
+
+        // PowerPoint の triangle は初期状態で「上向き（0度）」なので、進行方向に合わせて回転角（0〜360度）を算出
+        const deg = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
+        const rotate = ((deg % 360) + 360) % 360;
+
+        slide.addShape(pptx.ShapeType.triangle, {
+          x: cx - triW / 2,
+          y: cy - triH / 2,
+          w: triW,
+          h: triH,
+          rotate,
+          fill: { color: a.stroke },
+          line: { color: a.stroke, width: 0.5 },
+        });
+      };
+
+      if (a.endTip === "triangle" && allPts.length >= 2) {
+        addCustomTriangleHead(allPts[allPts.length - 1], allPts[allPts.length - 2]);
+      }
+      if (a.startTip === "triangle" && allPts.length >= 2) {
+        addCustomTriangleHead(allPts[0], allPts[1]);
+      }
+
     }
   };
+
 
   // 1. まずシーケンス図の縦ライフライン（破線）だけを最背面に描画（ベルトで上から隠せるようにする）
   //const lifelineArrows = arrows.filter((a) => a.dashed && !a.hasEndArrow);
@@ -1059,9 +1166,11 @@ export async function buildEditableD2PptxBlob(
     const slideH = b.h * scale;
     const adjustedFontSize = fitFontSizeToBox(b.text, slideW, slideH, b.fontSize);
 
+    const isPillShape = b.shapeType === "roundRect" && b.h < 34;
+
     slide.addText(b.text, {
       shape: shapeMap[b.shapeType],
-      rectRadius: b.shapeType === "roundRect" ? 0.05 : undefined,
+      rectRadius: isPillShape ? 0.5 : b.shapeType === "roundRect" ? 0.05 : undefined,
       x: toSlideX(b.x),
       y: toSlideY(b.y),
       w: slideW,
@@ -1076,6 +1185,7 @@ export async function buildEditableD2PptxBlob(
       valign: "middle",
       margin: 0,
     });
+
   }
 
   // 3. 最後に通常の矢印（横向き矢印やフロー矢印）を最前面に描画
